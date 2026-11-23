@@ -86,6 +86,18 @@ def test_dark_theme_is_default_with_light_toggle() -> None:
     assert ':root[data-theme="light"]' in stylesheet
 
 
+def test_run_and_play_burst_and_sounds_start_off() -> None:
+    template = Path("app/templates/index.html").read_text(encoding="utf-8")
+    script = Path("app/static/app.js").read_text(encoding="utf-8")
+    effects = Path("app/static/effects.js").read_text(encoding="utf-8")
+
+    assert "/effects.js" in template
+    assert 'id="sound-button"' in template
+    assert "[elements.runButton, elements.chooserRunButton, elements.playButton].forEach" in script
+    assert 'readPreference("sound", false)' in script
+    assert "prefers-reduced-motion: reduce" in effects
+
+
 def test_view_and_variable_can_be_chosen_by_hand() -> None:
     template = Path("app/templates/index.html").read_text(encoding="utf-8")
     script = Path("app/static/app.js").read_text(encoding="utf-8")
@@ -339,3 +351,13 @@ def test_code_in_the_other_language_switches_the_language_with_an_undo() -> None
     for name in ("function detectLanguage", "function matchLanguageToCode", "function undoLanguageSwitch", "function setLanguage"):
         assert name in script
     assert "已幫你把語言切過去" in script and "改回 ${LANGUAGE_NAMES" in script
+
+
+def test_views_keep_one_size_per_run_and_zoom_with_buttons() -> None:
+    script = Path("app/static/app.js").read_text(encoding="utf-8")
+    template = Path("app/templates/index.html").read_text(encoding="utf-8")
+    style = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert 'id="view-zoom-in"' in template and 'id="view-zoom-out"' in template
+    assert "function setupViewZoom" in script and "function runCompanion" in script
+    assert "state.viewAreas.get(key)" in script
+    assert "zoom: var(--view-zoom, 1)" in style

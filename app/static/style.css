@@ -1331,6 +1331,11 @@ h2 {
     padding: 16px 20px;
 }
 
+/* [+] [-] in the header scale the drawing; its size line and queue row keep their size. */
+.algorithm-canvas > :not(.algorithm-meta, .queue-companion, .algorithm-waiting) {
+    zoom: var(--view-zoom, 1);
+}
+
 .algorithm-waiting {
     display: grid;
     height: 100%;
@@ -1985,6 +1990,7 @@ h2 {
 
 /* The queue above Auto's graph or grid in BFS. */
 .queue-companion {
+    box-sizing: border-box;
     margin-bottom: 12px;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--rule);
@@ -2421,6 +2427,16 @@ kbd {
     color: var(--pencil);
     background: var(--sheet-raised);
     font-family: var(--mono);
+}
+
+/* Run/Play click streaks (effects.js) are drawn above everything and never take clicks. */
+.click-burst {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 1000;
+    pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

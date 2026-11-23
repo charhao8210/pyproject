@@ -49,6 +49,11 @@ const state = {
     extraViews: [],
     loadingView: null,
     recursionPositions: new Map(),
+    // Each view keeps the drawing area it was first fitted to for the whole Run, so a queue or
+    // legend appearing does not resize it (the user's choice, mockup zoom-mock.png, 2026-11-23).
+    viewAreas: new Map(),
+    viewCompanions: new Map(),
+    viewZoom: 1,
     callChainPositions: new Map(),
     playback: {
         timer: null,
@@ -70,6 +75,7 @@ const state = {
     languageSwitch: null,
     languageLock: false,
     running: false,
+    sound: false,
     // The side column lists only `pinned` names (checked in 變數 ▾, kept on every step); `all` turns
     // the filter off. Reset by each run.
     variableFilter: {all: false, pinned: new Set()},
@@ -197,6 +203,7 @@ const elements = {
     algorithmPanel: document.querySelector(".algorithm-panel"),
     collapsiblePanels: [...document.querySelectorAll("[data-panel]")],
     themeButton: document.querySelector("#theme-button"),
+    soundButton: document.querySelector("#sound-button"),
     playButton: document.querySelector("#play-button"),
     speedSelect: document.querySelector("#speed-select"),
     location: document.querySelector("#current-location"),
@@ -235,6 +242,10 @@ elements.languageSelect.addEventListener("change", changeLanguage);
 elements.languageUndoButton.addEventListener("click", undoLanguageSwitch);
 elements.languageNoteClose.addEventListener("click", () => { elements.languageNote.hidden = true; });
 elements.themeButton.addEventListener("click", () => setTheme(currentTheme() === "dark" ? "light" : "dark"));
+elements.soundButton.addEventListener("click", () => setSound(!state.sound));
+[elements.runButton, elements.chooserRunButton, elements.playButton].forEach((button) => {
+    button.addEventListener("click", window.DebuggerEffects.burst);
+});
 elements.viewSelect.addEventListener("change", (event) => chooseView(event.target.value, null));
 elements.viewVariableSelect.addEventListener("change", (event) => chooseView(state.view.renderer, event.target.value));
 elements.playButton.addEventListener("click", togglePlayback);
@@ -341,16 +352,30 @@ const panelResizeObserver = new ResizeObserver(() => {
     resizeFrame = requestAnimationFrame(() => {
         const step = state.result?.steps[state.currentStep];
         if (!step) return;
+        state.viewAreas.clear();
         renderAlgorithm(currentVisualization(step));
     });
 });
 panelResizeObserver.observe(elements.algorithmPanel);
+// The view also gets shorter inside the panel when the input line above it appears: fit again
+// then. Width changes with the variables column on every step, so it does not refit the view.
+let algorithmViewHeight = 0;
+new ResizeObserver(() => {
+    const height = elements.algorithmView.offsetHeight;
+    if (height === algorithmViewHeight) return;
+    algorithmViewHeight = height;
+    state.viewAreas.clear();
+    const step = state.result?.steps[state.currentStep];
+    if (step) renderAlgorithm(currentVisualization(step));
+}).observe(elements.algorithmView);
 
 updateStdinCount();
 renderEditorHighlight();
 setTheme(currentTheme(), false);
 restorePlaybackSpeed();
+setSound(readPreference("sound", false) === true, false);
 setupPanelToggles();
+setupViewZoom();
 state.drafts.python = elements.editor.value;
 state.stdinDrafts.python = elements.stdinEditor.value;
 restoreDrafts();
@@ -965,6 +990,14 @@ function setPanelExpanded(panel, expanded) {
     updateRowResizers();
 }
 
+// Sounds are off until the user turns them on.
+function setSound(on, persist = true) {
+    state.sound = on;
+    elements.soundButton.textContent = on ? "音效：開" : "音效：關";
+    elements.soundButton.setAttribute("aria-pressed", String(on));
+    if (persist) writePreference("sound", on);
+}
+
 function restorePlaybackSpeed() {
     const speed = Number(readPreference("speed", 1));
     setPlaybackSpeed(PLAYBACK_SPEEDS.includes(speed) ? speed : 1, false);
@@ -1050,6 +1083,8 @@ async function runCode() {
         }
 
         state.result = payload;
+        // RE and TLE buzz like a compile error (the user's choice).
+        if (state.sound) window.DebuggerEffects.compileSound(payload.status === "completed");
         // Checks are not kept between runs (the user's choice).
         state.variableFilter = {all: false, pinned: new Set()};
         setVariableFilterOpen(false);
@@ -1058,6 +1093,8 @@ async function runCode() {
         state.algorithmGraphPositions.clear();
         state.recursionPositions.clear();
         state.callChainPositions.clear();
+        state.viewAreas.clear();
+        state.viewCompanions.clear();
         indexObjects(payload.steps);
         renderAlgorithmProfile(payload.algorithm);
         configureViewSelects();
@@ -1081,6 +1118,7 @@ async function runCode() {
         }
     } catch (error) {
         setStatus("error", "Cannot run");
+        if (state.sound) window.DebuggerEffects.compileSound(false);
         setMessage(error instanceof Error ? error.message : String(error));
     } finally {
         state.running = false;
@@ -1172,6 +1210,10 @@ function goToStep(index) {
     state.currentStep = Math.max(0, Math.min(index, state.result.steps.length - 1));
     renderStep();
     requestAnimationFrame(() => window.scrollTo(pageScrollX, pageScrollY));
+    // Reaching the last step plays how the program ended; other steps are silent (the user's choice).
+    if (state.sound && state.currentStep === state.result.steps.length - 1) {
+        window.DebuggerEffects.resultSound(state.result.status);
+    }
 }
 
 function renderStep() {
@@ -1365,7 +1407,11 @@ function renderVariables(step, visualization) {
 
 function refreshVariables() {
     const step = state.result?.steps[state.currentStep];
-    if (step) renderVariables(step, currentVisualization(step));
+    if (!step) return;
+    renderVariables(step, currentVisualization(step));
+    // The view's width changed with the picked variables: fit it again.
+    state.viewAreas.clear();
+    renderAlgorithm(currentVisualization(step));
 }
 
 function setVariableFilterOpen(open) {
@@ -2045,9 +2091,86 @@ function renderAlgorithm(visualization) {
         call_tree: renderCallTreeAlgorithm,
         execution: renderExecutionAlgorithm,
     };
-    // BFS: the queue sits above Auto's graph or grid (the user's layout).
-    if (visualization.container) elements.algorithmView.append(queueCompanion(visualization.container));
+    // BFS: the queue sits above Auto's graph or grid (the user's layout). Its row stays, empty,
+    // on steps without it, so the drawing under it does not move.
+    state.drawingKey = viewKey(visualization);
+    const run = runCompanion();
+    const companion = visualization.container || run?.empty;
+    if (companion) {
+        // As tall as the Run's fullest queue, so the drawing under it never moves.
+        if (!("height" in run)) {
+            const fullest = queueCompanion(run.fullest);
+            elements.algorithmView.append(fullest);
+            run.height = fullest.offsetHeight;
+            fullest.remove();
+        }
+        const box = queueCompanion(companion);
+        box.style.minHeight = `${run.height}px`;
+        elements.algorithmView.append(box);
+    }
     (renderers[visualization.renderer] || renderExecutionAlgorithm)(visualization);
+}
+
+function viewKey(visualization) {
+    return `${visualization.renderer}:${visualization.name || ""}`;
+}
+
+// This view's visualizations on every step of the Run.
+function runViews() {
+    return (state.result?.steps || []).map(currentVisualization)
+        .filter((other) => other && viewKey(other) === state.drawingKey);
+}
+
+// A line of readouts under the view's size line (`meta`, already on the page). It is as tall
+// as its longest version in the Run, blank on steps without any, so the drawing never moves.
+function steadyReadouts(meta, name, texts, textsOf) {
+    const build = (items) => {
+        const reads = document.createElement("div");
+        reads.className = "algorithm-readouts grid-readouts";
+        (items.length ? items : [" "]).forEach((text) => reads.append(textSpan(text, "algorithm-readout")));
+        return reads;
+    };
+    const key = `${state.drawingKey}:${name}`;
+    if (!state.viewCompanions.has(key)) {
+        const longest = runViews().map(textsOf)
+            .reduce((best, items) => (items.join(" ").length > best.join(" ").length ? items : best), []);
+        let height = 0;
+        if (longest.length) {
+            const probe = build(longest);
+            meta.append(probe);
+            height = probe.offsetHeight;
+            probe.remove();
+        }
+        state.viewCompanions.set(key, height);
+    }
+    const height = state.viewCompanions.get(key);
+    if (!height && !texts.length) return;
+    const reads = build(texts);
+    reads.style.minHeight = `${height}px`;
+    meta.append(reads);
+}
+
+// The queue this view draws on some step of the Run: its fullest state and an empty copy, or null.
+function runCompanion() {
+    const key = state.drawingKey;
+    if (!state.viewCompanions.has(key)) {
+        const found = runViews().map((other) => other.container).filter(Boolean);
+        const fullest = found.reduce((best, item) => ((item.entries || []).length > (best.entries || []).length ? item : best), found[0]);
+        state.viewCompanions.set(key, fullest ? {
+            fullest,
+            empty: {...fullest, entries: [], values: [], size: 0, reading: [], added: [], written: [], carried: false},
+        } : null);
+    }
+    return state.viewCompanions.get(key);
+}
+
+function setupViewZoom() {
+    const zoom = (factor) => {
+        state.viewZoom = Math.min(3, Math.max(0.4, state.viewZoom * factor));
+        elements.algorithmView.style.setProperty("--view-zoom", state.viewZoom.toFixed(3));
+    };
+    document.getElementById("view-zoom-in").addEventListener("click", () => zoom(1.2));
+    document.getElementById("view-zoom-out").addEventListener("click", () => zoom(1 / 1.2));
 }
 
 function renderAlgorithmWaiting(message) {
@@ -2080,13 +2203,6 @@ function renderGridAlgorithm(view) {
     meta.append(dimensions);
     if (legend.length) meta.append(algorithmLegend(legend));
     // The cells the code holds, as numbers. The queue's order is in Variables (user's choice).
-    const details = view.coordinates || [];
-    if (details.length) {
-        const readouts = document.createElement("div");
-        readouts.className = "algorithm-readouts grid-readouts";
-        details.forEach((text) => readouts.append(textSpan(text, "algorithm-readout")));
-        meta.append(readouts);
-    }
     const written = new Set((view.written || []).map((cell) => `${cell.row}:${cell.column}`));
 
     const visited = new Set();
@@ -2101,6 +2217,7 @@ function renderGridAlgorithm(view) {
 
     // Measure the space left under the legend, then pick the largest cell that fits it.
     elements.algorithmView.append(meta);
+    steadyReadouts(meta, "coordinates", view.coordinates || [], (other) => other.coordinates || []);
     const area = algorithmViewArea(meta);
     const gap = 3;
     // Characters picked for Array simulation (`plain`): row and column indexes around the cells.
@@ -2155,14 +2272,23 @@ function gridCellText(value) {
     return String(value) === "." ? "·" : String(value);
 }
 
+// The area a view is fitted to: measured on its first drawing in this Run, then kept.
 function algorithmViewArea(meta = null) {
+    const key = `${state.drawingKey}:${meta ? "meta" : "whole"}`;
+    if (!state.viewAreas.has(key)) state.viewAreas.set(key, measureViewArea(meta));
+    return state.viewAreas.get(key);
+}
+
+function measureViewArea(meta) {
     const style = getComputedStyle(elements.algorithmView);
-    const metaHeight = meta ? meta.offsetHeight + parseFloat(getComputedStyle(meta).marginBottom) : 0;
+    // Fractional heights, and 1px spare: a drawing that overshoots by a rounding error brings in
+    // a scrollbar, which narrows the view and brings in the other one.
+    const metaHeight = meta ? meta.getBoundingClientRect().height + parseFloat(getComputedStyle(meta).marginBottom) : 0;
     const companion = elements.algorithmView.querySelector(".queue-companion");
-    const companionHeight = companion ? companion.offsetHeight + parseFloat(getComputedStyle(companion).marginBottom) : 0;
+    const companionHeight = companion ? companion.getBoundingClientRect().height + parseFloat(getComputedStyle(companion).marginBottom) : 0;
     return {
-        width: elements.algorithmView.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
-        height: elements.algorithmView.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - metaHeight - companionHeight,
+        width: elements.algorithmView.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1,
+        height: Math.floor(elements.algorithmView.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - metaHeight - companionHeight - 1),
     };
 }
 
@@ -2614,15 +2740,12 @@ function renderGraphAlgorithm(view) {
     if (routeNodes.length) legend.push(["route", "Route"]);
     if (view.frontier) legend.push(["frontier", `In ${view.frontier.name}`]);
     meta.append(summary, algorithmLegend(legend));
-    const readoutTexts = (view.reading || []).map((entry) => entry.text);
-    if (view.route) readoutTexts.unshift(`${view.route.name}: ${view.route.items.join(" ")}`);
-    if (readoutTexts.length) {
-        const reads = document.createElement("div");
-        reads.className = "algorithm-readouts grid-readouts";
-        readoutTexts.forEach((text) => reads.append(textSpan(text, "algorithm-readout")));
-        meta.append(reads);
-    }
+    const readoutTexts = (other) => [
+        ...(other.route ? [`${other.route.name}: ${other.route.items.join(" ")}`] : []),
+        ...(other.reading || []).map((entry) => entry.text),
+    ];
     elements.algorithmView.append(meta);
+    steadyReadouts(meta, "readouts", readoutTexts(view), readoutTexts);
     // The viewBox matches the panel, so the graph fills it and nodes can be dragged to its edges.
     const area = algorithmViewArea(meta);
     const width = Math.max(320, Math.floor(area.width));
@@ -2996,9 +3119,9 @@ function renderRecursionTreeAlgorithm(view) {
 
     // Keep the running call in view when the tree is larger than the panel.
     const current = positions.get(view.current);
-    if (current && scale === minimumScale) {
-        elements.algorithmView.scrollLeft = current.x * scale - area.width / 2;
-        elements.algorithmView.scrollTop = current.y * scale - area.height / 2;
+    if (current && (scale === minimumScale || state.viewZoom > 1)) {
+        elements.algorithmView.scrollLeft = current.x * scale * state.viewZoom - area.width / 2;
+        elements.algorithmView.scrollTop = current.y * scale * state.viewZoom - area.height / 2;
     }
 }
 
