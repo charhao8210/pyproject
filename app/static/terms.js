@@ -17,7 +17,6 @@
         {group: "視覺化圖的標記", term: "directed", tip: "有向圖：每條邊只存了一個方向（例如只有 adj[a].push_back(b)），所以畫箭頭。兩點之間有多條邊時會畫成分開的弧線。"},
         {group: "視覺化圖的標記", term: "undirected", tip: "無向圖：每條邊兩個方向都存了（adj[a] 和 adj[b] 都有），所以每條邊只畫一次、不畫箭頭。"},
         {group: "視覺化圖的標記", term: "Edge direction", tip: "邊的方向是從資料猜的：每條邊兩個方向都存了就當成無向圖。但有向圖也可能剛好兩個方向都有（1→2 和 2→1），猜錯時在這裡改成 directed 或 undirected。"},
-        {group: "視覺化圖的標記", term: "pairs read as", tip: "帶權重的鄰接表存的是 pair，這裡寫出哪一個被當成節點、哪一個被當成權重。是從程式碼（例如 w = e.first、auto [v, w]）判斷的。"},
         {group: "視覺化圖的標記", term: "∞", tip: "INF（例如 1e9、0x3f3f3f3f）這種「還沒算出來」的佔位值。畫成虛線短柱，不參與長條高度的縮放；滑鼠停在上面可看實際數字。"},
         {group: "視覺化圖的標記", term: "off the grid", tip: "這組座標在格子外面（例如往牆外試探的 nr = -1），所以圖上沒有標記。"},
         {group: "視覺化圖的標記", term: "clipped", tip: "資料太大，只畫出前面一部分。長陣列只讀取前 50 項，標題會寫「0–49 of 80 items」。"},

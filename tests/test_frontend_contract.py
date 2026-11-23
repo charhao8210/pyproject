@@ -327,7 +327,7 @@ def test_graph_direction_switch_pending_views_and_nested_references() -> None:
     assert "function objectPath" in script and "function isObjectFields" in script
     # Hovering `row ↪ matrix[1]` outlines that row where matrix is drawn.
     assert "function aliasTargets" in script and ".is-alias-target" in Path("app/static/style.css").read_text(encoding="utf-8")
-    assert 'term: "Edge direction"' in terms and 'term: "pairs read as"' in terms
+    assert 'term: "Edge direction"' in terms
     assert "\x00" not in script
 
 

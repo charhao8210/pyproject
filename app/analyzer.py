@@ -35,9 +35,6 @@ class AlgorithmProfile:
     # (grid, row variable, column variable) for every `a[rr][cc]` in the source, in order: the
     # cell a grid view marks as current, whatever the names (user's choice 2026-11-18).
     cell_subscripts: tuple[tuple[str, str, str], ...] = ()
-    # Which element of a weighted adjacency pair is the vertex (0 or 1), read from the code
-    # (`w = e.first; v = e.second`); None when the code does not say.
-    pair_vertex: int | None = None
     # How each distance table marks "not reached", decided from the whole trace (`_reached_rules`).
     reached_rules: tuple[tuple[str, str], ...] = ()
     # Names that point at a list node somewhere in the trace (`linked_list_model` draws them null).
@@ -151,7 +148,6 @@ def analyze_execution(
         subscripts=_subscripts(source),
         cell_subscripts=_cell_subscripts(source),
         neighbour_loops=_neighbour_loops(source),
-        pair_vertex=_pair_vertex_position(source),
     )
     kinds = container_kinds(source, language)
     if kinds and profile.renderer in {"array", "execution"}:
@@ -467,16 +463,15 @@ def _orient_graphs(steps: list[dict[str, Any]]) -> None:
         model["undirected"] = _undirected_edges(model.get("edges") or [])
 
 
-def _edge_key(edge: dict[str, str], reverse: bool = False) -> tuple[str, str, Any]:
-    ends = (edge["target"], edge["source"]) if reverse else (edge["source"], edge["target"])
-    return (*ends, edge.get("weight"))
+def _edge_key(edge: dict[str, str], reverse: bool = False) -> tuple[str, str]:
+    return (edge["target"], edge["source"]) if reverse else (edge["source"], edge["target"])
 
 
 def _symmetric(edges: list[dict[str, str]]) -> bool:
-    counts: dict[tuple[str, str, Any], int] = {}
+    counts: dict[tuple[str, str], int] = {}
     for edge in edges:
         counts[_edge_key(edge)] = counts.get(_edge_key(edge), 0) + 1
-    return all(counts.get((target, source, weight), 0) == count for (source, target, weight), count in counts.items())
+    return all(counts.get((target, source), 0) == count for (source, target), count in counts.items())
 
 
 def _undirected_edges(edges: list[dict[str, str]]) -> list[int]:
@@ -619,7 +614,7 @@ def _chosen_model(
         return {"renderer": renderer, "ready": False}
     picks = {key: plan.get(key, "") for key in ("visited", "distance", "frontier", "current")}
     if renderer == "graph":
-        return _graph_visualization(scope, name, profile.pair_vertex, plan["labels"], picks, dict(profile.reached_rules), profile.neighbour_loops)
+        return _graph_visualization(scope, name, plan["labels"], picks, dict(profile.reached_rules), profile.neighbour_loops)
     if renderer == "grid":
         model = _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts)
         if plan.get("plain") and model.get("ready"):
@@ -744,7 +739,7 @@ def _view_model(
     if renderer == "cells":
         return _cells_visualization(scope, profile, name, language, extents)
     if renderer == "graph":
-        return _graph_visualization(scope, name, profile.pair_vertex, None, picks, dict(profile.reached_rules), profile.neighbour_loops)
+        return _graph_visualization(scope, name, None, picks, dict(profile.reached_rules), profile.neighbour_loops)
     if renderer in {"stack", "queue"}:
         return container_model(renderer, name, scope.get(name), line_text, language)
     if renderer == "linked_list":
@@ -886,7 +881,7 @@ def _mark_infinite(model: dict[str, Any], sentinels: dict[str, set[Any]], spells
 
 def _graph_profile(identifiers: set[str], recursive: str | None) -> AlgorithmProfile:
     if "priority_queue" in identifiers:
-        name, kind = "Dijkstra · shortest paths", "dijkstra"
+        name, kind = "Graph search", "graph_search"
     elif "queue" in identifiers and identifiers & {"indeg", "indegree", "in_degree", "deg"}:
         name, kind = "Topological order · BFS", "topological_sort"
     elif "queue" in identifiers:
@@ -1277,7 +1272,7 @@ def _visualization_for(
     if profile.renderer == "array":
         return _array_visualization(scope, profile, None, extents)
     if profile.renderer == "graph":
-        return _graph_visualization(scope, None, profile.pair_vertex, neighbour_loops=profile.neighbour_loops)
+        return _graph_visualization(scope, None, neighbour_loops=profile.neighbour_loops)
     if profile.renderer in {"stack", "queue"}:
         return container_model(profile.renderer, profile.focus[0], scope.get(profile.focus[0]), line_text, language)
     if profile.renderer == "linked_list":
@@ -1778,7 +1773,6 @@ def _is_number(value: Any) -> bool:
 def _graph_visualization(
     scope: dict[str, Any],
     graph_name: str | None = None,
-    vertex_position: int | None = None,
     label_name: str | None = None,
     picks: dict[str, str] | None = None,
     reached_rules: dict[str, str] | None = None,
@@ -1787,8 +1781,7 @@ def _graph_visualization(
     for name, value in _named_values(scope, graph_name, ("graph", "g", "adj", "adjacency")):
         if not _is_adjacency(value, name) or (graph_name is None and name.lower() in NOT_A_GRAPH_NAMES):
             continue
-        chosen: list[int] = []
-        adjacency = _adjacency_rows(value, vertex_position, chosen) or []
+        adjacency = _adjacency_rows(value) or []
         if isinstance(value, dict):
             node_values = {source for source, _ in adjacency}
         else:
@@ -1802,12 +1795,9 @@ def _graph_visualization(
                 node_values.update(range(first, first + count))
         edges: list[dict[str, str]] = []
         for source, targets in adjacency:
-            for target, weight in targets:
+            for target in targets:
                 node_values.add(target)
-                edge = {"source": str(source), "target": str(target)}
-                if weight is not None:
-                    edge["weight"] = _display_value(weight, "cpp")
-                edges.append(edge)
+                edges.append({"source": str(source), "target": str(target)})
         visited_name, visited_value = next(
             (
                 (key, scope[key])
@@ -1864,7 +1854,7 @@ def _graph_visualization(
         checking = _checking_edge(scope, edges, current_name)
         if picks is None and checking is not None and current_name is None:
             current_name, current = checking["from_name"], checking["source"]
-        frontier_name, frontier, frontier_entries = _graph_frontier(
+        frontier_name, frontier = _graph_frontier(
             scope, node_ids, GRAPH_FRONTIER_NAMES if picks is None else tuple(filter(None, [picks.get("frontier")]))
         )
         if label_name is not None:
@@ -1884,33 +1874,23 @@ def _graph_visualization(
                 visited_name if isinstance(visited_value, list) and _covers(visited_value, node_values) else None,
                 current_name,
                 checking["to_name"] if checking else None,
-                checking.get("weight_name") if checking else None,
                 frontier_name,
                 route_name,
             ]),
-            # The edge from the current vertex to the neighbour it is looking at (and its weight,
-            # which tells parallel edges apart).
-            "checking": (
-                {key: checking[key] for key in ("source", "target", "weight") if key in checking}
-                if checking
-                else None
-            ),
+            # The edge from the current vertex to the neighbour it is looking at.
+            "checking": {key: checking[key] for key in ("source", "target")} if checking else None,
             "nodes": sorted(str(node) for node in node_values),
             "edges": edges[:100],
             "visited": visited,
             "current": current,
             "frontier": (
-                {"name": frontier_name, "items": frontier, **({"entries": frontier_entries} if frontier_entries else {})}
+                {"name": frontier_name, "items": frontier}
                 if frontier_name
                 else None
             ),
             "labels": {"name": label_name, "values": labels} if label_name else None,
             # The path a backtracking loop has built so far (`route`), in order.
             "route": route,
-            # Which pair element was taken for the vertex, said on screen since it is inferred.
-            "pair_order": (
-                ("(vertex, weight)" if chosen[0] == 0 else "(weight, vertex)") if chosen else None
-            ),
             # A tree is laid out from its root down instead of around a circle.
             "layout": "tree" if parents else None,
             "parents": parents,
@@ -2019,25 +1999,9 @@ def _checking_edge(
             if target_name == source_name or not _is_index(target):
                 continue
             if (str(source), str(target)) in joined or (str(target), str(source)) in joined:
-                found = {"from_name": source_name, "to_name": target_name, "source": str(source), "target": str(target)}
-                # Two edges can join the same vertices (`1 → 3` with weights 2 and 4): the
-                # weight variable in scope says which one is being looked at.
-                weights = {
-                    edge.get("weight")
-                    for edge in edges
-                    if {edge["source"], edge["target"]} == {str(source), str(target)} and edge.get("weight") is not None
-                }
-                for weight_name in WEIGHT_VARIABLE_NAMES:
-                    weight = scope.get(weight_name)
-                    if _is_number(weight) and _display_value(weight, "cpp") in weights:
-                        found["weight"] = _display_value(weight, "cpp")
-                        found["weight_name"] = weight_name
-                        break
-                return found
+                return {"from_name": source_name, "to_name": target_name, "source": str(source), "target": str(target)}
     return None
 
-
-WEIGHT_VARIABLE_NAMES = ("w", "wt", "weight", "c", "cost", "len", "length")
 
 
 GRAPH_FRONTIER_NAMES = ("q", "queue", "que", "frontier", "st", "stack", "pq")
@@ -2053,26 +2017,15 @@ def _graph_frontier(
     scope: dict[str, Any],
     node_ids: set[str],
     names: Iterable[str] = GRAPH_FRONTIER_NAMES,
-) -> tuple[str | None, list[str], list[str] | None]:
-    """The BFS queue or DFS stack: a list whose entries are all vertices of the graph.
-
-    Dijkstra's priority queue holds (distance, vertex) pairs; the vertex is the second item
-    (or the first, when only that one is always a vertex).
-    """
+) -> tuple[str | None, list[str]]:
+    """The BFS queue or DFS stack: a list whose entries are all vertices of the graph."""
     for name in names:
         key, value = _scope_lookup(scope, name)
         if not isinstance(value, list):
             continue
         if all(isinstance(item, (int, str)) and str(item) in node_ids for item in value):
-            return key, [str(item) for item in value[:MAX_VISUAL_ITEMS]], None
-        if value and all(isinstance(item, list) and len(item) == 2 for item in value):
-            for position in (1, 0):
-                if all(isinstance(item[position], (int, str)) and str(item[position]) in node_ids for item in value):
-                    # The queue line keeps whole entries, `(6, 2)`: the distance it was pushed
-                    # with can be stale, which `dist[v]` beside the vertex does not show.
-                    entries = [f"({item[0]}, {item[1]})" for item in value[:MAX_VISUAL_ITEMS]]
-                    return key, [str(item[position]) for item in value[:MAX_VISUAL_ITEMS]], entries
-    return None, [], None
+            return key, [str(item) for item in value[:MAX_VISUAL_ITEMS]]
+    return None, []
 
 
 def _graph_labels(
@@ -2459,61 +2412,8 @@ def _is_flag_array(value: list[Any], numeric_nodes: list[int]) -> bool:
     )
 
 
-WEIGHT_NAMES = frozenset({"w", "wt", "weight", "c", "cost", "len", "length", "d", "dis", "dist", "l", "time", "t"})
-VERTEX_NAMES = frozenset({"v", "u", "to", "nxt", "next", "b", "y", "node", "child", "nb", "neighbor", "neighbour", "x"})
-_PAIR_FIELD = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*[\w\]\[]+\.(first|second)\b")
-_PAIR_BINDING = re.compile(
-    r"\[\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\]\s*:\s*[A-Za-z_]\w*\s*\["
-    r"|\bfor\s+\(?\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)?\s+in\s+[A-Za-z_]\w*\s*\["
-)
-_PAIR_PUSH = re.compile(r"\.(?:push_back|emplace_back|append)\s*\(\s*(?:\{|make_pair\s*\(|\()?\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)")
-
-
-def _pair_vertex_position(source: str) -> int | None:
-    """Which element of `(a, b)` adjacency pairs is the vertex, from how the code names them:
-    `w = edge.first; v = edge.second`, `for (auto [v, w] : adj[u])`, `adj[a].push_back({b, c})`.
-    Both elements can be valid vertex numbers (`(1, 2)`), so the data alone cannot tell."""
-    code = source
-    for short, full in (("f", "first"), ("s", "second")):
-        if re.search(rf"#\s*define\s+{short}\s+{full}\b", code):
-            code = re.sub(rf"\.{short}\b", f".{full}", code)
-    votes = [0, 0]
-
-    def vote(first: str, second: str) -> None:
-        for position, name in ((0, first), (1, second)):
-            if name in VERTEX_NAMES:
-                votes[position] += 1
-            elif name in WEIGHT_NAMES:
-                votes[1 - position] += 1
-
-    for match in _PAIR_FIELD.finditer(code):
-        name, field = match.groups()
-        position = 0 if field == "first" else 1
-        if name in VERTEX_NAMES:
-            votes[position] += 1
-        elif name in WEIGHT_NAMES:
-            votes[1 - position] += 1
-    for match in _PAIR_BINDING.finditer(code):
-        first, second = (match.group(1), match.group(2)) if match.group(1) else (match.group(3), match.group(4))
-        vote(first, second)
-    for match in _PAIR_PUSH.finditer(code):
-        vote(*match.groups())
-    if votes[0] == votes[1]:
-        return None
-    return 0 if votes[0] > votes[1] else 1
-
-
-def _adjacency_rows(
-    value: Any,
-    vertex_position: int | None = None,
-    chosen: list[int] | None = None,
-) -> list[tuple[Any, list[tuple[Any, Any]]]] | None:
-    """`(source, [(target, weight or None), ...])` per row of an adjacency list or dict.
-
-    Weighted C++ lists hold pairs (`vector<pair<int,int>> adj[N]`); the vertex is the element
-    the code treats as one (`vertex_position`, `_pair_vertex_position`), else the element that
-    is always a valid row index, the first one when both are.
-    """
+def _adjacency_rows(value: Any) -> list[tuple[Any, list[Any]]] | None:
+    """`(source, [target, ...])` per row of an adjacency list or dict."""
     if isinstance(value, _ObjectFields):
         return None
     if isinstance(value, dict):
@@ -2525,29 +2425,9 @@ def _adjacency_rows(
     if not rows or not all(isinstance(targets, list) for _, targets in rows):
         return None
     flattened = [target for _, targets in rows for target in targets]
-    pairs = bool(flattened) and all(
-        isinstance(target, list) and len(target) == 2 and all(_is_number(item) for item in target)
-        for target in flattened
-    )
-    if pairs:
-        limit = len(rows) if isinstance(value, list) else None
-        order = (vertex_position, 1 - vertex_position) if vertex_position in (0, 1) else (0, 1)
-        for position in order:
-            if all(
-                _is_index(target[position]) and target[position] >= 0
-                and (limit is None or target[position] < limit)
-                for target in flattened
-            ):
-                if chosen is not None:
-                    chosen.append(position)
-                return [
-                    (source, [(target[position], target[1 - position]) for target in targets])
-                    for source, targets in rows
-                ]
-        return None
     if isinstance(value, list) and not all(_is_index(target) and target >= 0 for target in flattened):
         return None
-    return [(source, [(target, None) for target in targets]) for source, targets in rows]
+    return rows
 
 
 # Names that announce an adjacency list even when every vertex has the same degree.
@@ -2560,7 +2440,7 @@ def _is_adjacency(value: Any, name: str | None = None) -> bool:
         return False
     if isinstance(value, dict):
         return True
-    targets = [target for _, row in rows for target, _ in row]
+    targets = [target for _, row in rows for target in row]
     if not targets:
         return False
     if len({len(row) for _, row in rows}) > 1:

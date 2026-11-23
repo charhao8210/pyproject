@@ -17,7 +17,7 @@ A local web app that automates tracing a program by hand on paper, built for tea
 - **Bars** for arrays and sorting; negative values hang below the zero line, `INF` is a dashed `∞`.
 - **Cells** for strings, char arrays, and ragged 2D lists.
 - **Grid** for mazes, character maps, and 2D tables, with the current cell, visited cells, frontier, walls, and distances; plain tables show row/column indexes.
-- **Graph** with draggable vertices, trees drawn root-down, edge weights, and the edge being checked lit up; directed/undirected can be switched by hand. BFS/DFS draw their queue/stack above the graph or grid.
+- **Graph** with draggable vertices, trees drawn root-down, and the edge being checked lit up; directed/undirected can be switched by hand. BFS/DFS draw their queue/stack above the graph or grid.
 - **Stack** (top up), **Queue** (front left, back right), **Linked List** (`value | •` boxes with arrows; `head ↓ ∅` for None/nullptr).
 - **Recursion tree**.
 - The View picker switches the drawing or the drawn variable without re-running (entries marked `(runs again)` re-run once).

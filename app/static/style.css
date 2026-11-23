@@ -2174,19 +2174,6 @@ h2 {
     stroke-width: 4;
 }
 
-/* Edge weights of a weighted adjacency list (`vector<pair<int,int>> adj[N]`). */
-.algorithm-graph-weight {
-    fill: var(--pencil-muted);
-    font-family: var(--mono);
-    font-size: 12px;
-    text-anchor: middle;
-    dominant-baseline: middle;
-    paint-order: stroke;
-    stroke: var(--sheet);
-    stroke-width: 3px;
-    pointer-events: none;
-}
-
 .algorithm-graph-arrow {
     fill: var(--pencil-muted);
 }

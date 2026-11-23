@@ -571,7 +571,7 @@ function renderChooserSlots() {
             return [];
         }
         // Any 1D array fits a queue or stack slot; an optional one is shown only when the code
-        // really uses something that way. Dijkstra's priority_queue is not a queue here, and a
+        // really uses something that way. A priority_queue is not a queue here, and a
         // select offering only 「不用」 (or `vis`) would just puzzle, so the row is left out.
         const fitting = optional && (slot === "queue" || slot === "stack") ? state.likely[slot] || [] : names;
         if (optional && !fitting.length) {
@@ -2710,8 +2710,7 @@ function renderGraphAlgorithm(view) {
     const summary = document.createElement("span");
     summary.className = "graph-frontier";
     if (view.frontier && !view.container) {
-        // Whole entries when the queue holds pairs: `pq: (6, 2)  (8, 3)`.
-        const entries = view.frontier.entries || view.frontier.items;
+        const entries = view.frontier.items;
         const front = entries.length ? entries.join("  ") : "empty";
         summary.textContent = `${view.frontier.name}: ${front}`;
     } else {
@@ -2723,12 +2722,6 @@ function renderGraphAlgorithm(view) {
     const edges = directed || !view.undirected ? view.edges || [] : view.undirected.map((position) => view.edges[position]);
     if (view.directed !== undefined) {
         summary.append(graphDirectionPicker(view));
-    }
-    if (view.pair_order) {
-        // Which element of each adjacency pair was taken for the vertex; inferred, so said.
-        const order = textSpan(` · pairs read as ${view.pair_order}`, "graph-direction");
-        order.dataset.term = "pairs read as";
-        summary.append(order);
     }
     const legend = [["active", "Current"], ["visited", "Visited"]];
     if (view.checking) legend.push(["checking", "Edge being checked"]);
@@ -2788,7 +2781,7 @@ function renderGraphAlgorithm(view) {
         svg.append(defs);
     }
     // Edges joining the same two vertices (a parallel edge, or a→b beside b→a) bend apart, so
-    // each one and its weight stay visible; a lone edge is straight.
+    // each one stays visible; a lone edge is straight.
     const pairKey = (edge) => [String(edge.source), String(edge.target)].sort().join("|");
     const pairSizes = new Map();
     edges.forEach((edge) => pairSizes.set(pairKey(edge), (pairSizes.get(pairKey(edge)) || 0) + 1));
@@ -2811,7 +2804,7 @@ function renderGraphAlgorithm(view) {
             x: (source.x + target.x) / 2 + normal.x * bend * 2,
             y: (source.y + target.y) / 2 + normal.y * bend * 2,
         };
-        return {control, normal};
+        return {control};
     };
     // Directed edges stop at the target's rim so the arrowhead stays visible.
     const placeEdge = (path, edge, source, target, bend) => {
@@ -2823,24 +2816,15 @@ function renderGraphAlgorithm(view) {
         const end = {x: target.x - (dx / length) * inset, y: target.y - (dy / length) * inset};
         path.setAttribute("d", `M ${source.x} ${source.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`);
     };
-    // A weight sits beside the middle of its edge, pushed off the line so both stay readable.
-    const placeWeight = (text, edge, source, target, bend) => {
-        const {control, normal} = edgeCurve(edge, source, target, bend);
-        const side = bend < 0 ? -1 : 1;
-        text.setAttribute("x", 0.25 * source.x + 0.5 * control.x + 0.25 * target.x + normal.x * 10 * side);
-        text.setAttribute("y", 0.25 * source.y + 0.5 * control.y + 0.25 * target.y + normal.y * 10 * side);
-    };
     const edgeElements = [];
-    // The checked edge is one edge: matched by direction when drawn directed, and by weight,
-    // so of two parallel edges (`1 → 3` weights 2 and 4) only the one being examined lights up.
+    // The checked edge is one edge, matched by direction when drawn directed.
     let checkedDrawn = false;
     const isChecked = (edge) => {
         const check = view.checking;
         if (!check || checkedDrawn) return false;
-        const ends = directed
+        return directed
             ? String(edge.source) === String(check.source) && String(edge.target) === String(check.target)
             : pairKey(edge) === pairKey(check);
-        return ends && (check.weight === undefined || String(edge.weight) === String(check.weight));
     };
     edges.forEach((edge) => {
         const source = positions.get(String(edge.source));
@@ -2857,14 +2841,7 @@ function renderGraphAlgorithm(view) {
         if (directed) line.setAttribute("marker-end", "url(#graph-arrow)");
         placeEdge(line, edge, source, target, bend);
         svg.append(line);
-        let weight = null;
-        if (edge.weight !== undefined && edge.weight !== null) {
-            weight = svgElement("text", {class: "algorithm-graph-weight"});
-            weight.textContent = String(edge.weight);
-            placeWeight(weight, edge, source, target, bend);
-            svg.append(weight);
-        }
-        edgeElements.push({edge, line, weight, bend});
+        edgeElements.push({edge, line, bend});
     });
     const nodeElements = new Map();
     nodes.forEach((node) => {
@@ -2893,12 +2870,11 @@ function renderGraphAlgorithm(view) {
         nodeElements.set(nodeId, group);
     });
     const updateEdges = () => {
-        edgeElements.forEach(({edge, line, weight, bend}) => {
+        edgeElements.forEach(({edge, line, bend}) => {
             const source = positions.get(String(edge.source));
             const target = positions.get(String(edge.target));
             if (!source || !target) return;
             placeEdge(line, edge, source, target, bend);
-            if (weight) placeWeight(weight, edge, source, target, bend);
         });
     };
     enableSvgNodeDragging({

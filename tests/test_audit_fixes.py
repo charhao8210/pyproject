@@ -92,36 +92,6 @@ LONG_ARRAY_CPP = (
     '    cout << a[70] << endl;\n'
     '}\n'
 )
-DIJKSTRA = (
-    '#include <bits/stdc++.h>\n'
-    'using namespace std;\n'
-    'int main() {\n'
-    '    int n, m;\n'
-    '    cin >> n >> m;\n'
-    '    vector<vector<pair<int,int>>> adj(n + 1);\n'
-    '    for (int i = 0; i < m; i++) {\n'
-    '        int a, b, c;\n'
-    '        cin >> a >> b >> c;\n'
-    '        adj[a].push_back({b, c});\n'
-    '    }\n'
-    '    vector<long long> dist(n + 1, LLONG_MAX);\n'
-    '    priority_queue<pair<long long,int>, vector<pair<long long,int>>, greater<>> pq;\n'
-    '    dist[1] = 0;\n'
-    '    pq.push({0, 1});\n'
-    '    while (!pq.empty()) {\n'
-    '        auto [d, u] = pq.top(); pq.pop();\n'
-    '        if (d != dist[u]) continue;\n'
-    '        for (auto [v, w] : adj[u]) {\n'
-    '            if (dist[u] + w < dist[v]) {\n'
-    '                dist[v] = dist[u] + w;\n'
-    '                pq.push({dist[v], v});\n'
-    '            }\n'
-    '        }\n'
-    '    }\n'
-    '    for (int i = 1; i <= n; i++) cout << dist[i] << " ";\n'
-    '    cout << endl;\n'
-    '}\n'
-)
 UNDIRECTED = (
     '#include <bits/stdc++.h>\n'
     'using namespace std;\n'
@@ -203,15 +173,7 @@ def test_long_vector_reports_its_real_size() -> None:
 
 
 @requires_cpp
-def test_directed_graph_keeps_parallel_edges_and_undirected_edges_are_drawn_once() -> None:
-    steps = run_debugger(DIJKSTRA, stdin_text="3 4\n1 2 6\n1 3 2\n3 2 3\n1 3 4\n", language="cpp")["steps"]
-    graph = steps[-1]["visualization"]
-    assert graph["directed"] is True
-    into_three = [(edge["source"], edge["weight"]) for edge in graph["edges"] if edge["target"] == "3"]
-    assert into_three == [("1", "2"), ("1", "4")]
-    frontiers = [step["visualization"].get("frontier") or {} for step in steps]
-    assert any(frontier.get("entries") == ["(0, 1)"] for frontier in frontiers)
-
+def test_undirected_edges_are_drawn_once() -> None:
     graph = run_debugger(UNDIRECTED, language="cpp")["steps"][-1]["visualization"]
     assert graph["directed"] is False
     # Every stored edge is kept (the user can switch to directed); drawn undirected, each pair once.

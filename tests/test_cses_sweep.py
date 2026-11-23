@@ -3,7 +3,7 @@ import shutil
 
 import pytest
 
-from app.analyzer import _adjacency_rows, _graph_frontier, _is_adjacency, _runtime_shapes
+from app.analyzer import _is_adjacency, _runtime_shapes
 from app.cpp_runner import _alias_variables
 from app.inputs import input_values
 from app.runner import run_debugger
@@ -12,23 +12,6 @@ requires_cpp = pytest.mark.skipif(
     not shutil.which("g++") or not shutil.which("gdb"),
     reason="C++ toolchain unavailable",
 )
-
-
-def test_weighted_adjacency_lists_give_edges_with_weights() -> None:
-    adj = [[], [[2, 6], [3, 2]], [], [[2, 3]]]
-
-    assert _is_adjacency(adj)
-    assert _adjacency_rows(adj)[1] == (1, [(2, 6), (3, 2)])
-    # {weight, vertex} pairs: only the second item is always a vertex.
-    assert _adjacency_rows([[], [[60, 2]], [[30, 1]]])[1] == (1, [(2, 60)])
-
-
-def test_dijkstra_queue_of_distance_vertex_pairs_is_the_frontier() -> None:
-    name, items, entries = _graph_frontier({"pq": [[0, 1], [7, 3]]}, {"1", "2", "3"})
-
-    assert (name, items) == ("pq", ["1", "3"])
-    # The queue line keeps the whole entry: the distance it was pushed with can be stale.
-    assert entries == ["(0, 1)", "(7, 3)"]
 
 
 def test_equal_length_tables_are_graphs_only_under_graph_names() -> None:
@@ -126,45 +109,6 @@ def test_cached_globals_see_writes_through_references_and_pointers() -> None:
     assert line_six[1] == [1, 0, 0, 0, 0]
     after_pointer = next(row for row, step in zip(values, result["steps"]) if step["line"] == 10)
     assert after_pointer == [1, 2, 99, 4, 5]
-
-
-@requires_cpp
-def test_dijkstra_is_drawn_as_a_weighted_graph() -> None:
-    result = run_debugger(
-        "#include <bits/stdc++.h>\n"
-        "using namespace std;\n"
-        "vector<pair<int,int>> adj[10];\n"
-        "long long dist[10];\n"
-        "int main() {\n"
-        "    int n, m;\n"
-        "    cin >> n >> m;\n"
-        "    for (int i = 0; i < m; i++) { int a, b, c; cin >> a >> b >> c; adj[a].push_back({b, c}); }\n"
-        "    for (int i = 1; i <= n; i++) dist[i] = LLONG_MAX;\n"
-        "    dist[1] = 0;\n"
-        "    priority_queue<pair<long long,int>, vector<pair<long long,int>>, greater<pair<long long,int>>> pq;\n"
-        "    pq.push({0, 1});\n"
-        "    while (!pq.empty()) {\n"
-        "        auto [d, u] = pq.top(); pq.pop();\n"
-        "        if (d > dist[u]) continue;\n"
-        "        for (auto [v, w] : adj[u]) {\n"
-        "            if (dist[u] + w < dist[v]) {\n"
-        "                dist[v] = dist[u] + w;\n"
-        "                pq.push({dist[v], v});\n"
-        "            }\n"
-        "        }\n"
-        "    }\n"
-        "}\n",
-        language="cpp",
-        stdin_text="3 2\n1 2 6\n1 3 2\n",
-    )
-
-    assert result["algorithm"]["kind"] == "dijkstra"
-    last = result["steps"][-1]["visualization"]
-    assert last["renderer"] == "graph"
-    assert {(edge["source"], edge["target"], edge.get("weight")) for edge in last["edges"]} == {
-        ("1", "2", "6"),
-        ("1", "3", "2"),
-    }
 
 
 def test_an_unwound_python_exception_names_the_line_that_raised_it() -> None:
