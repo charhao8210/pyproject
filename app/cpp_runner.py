@@ -317,6 +317,8 @@ def _compile_source(
             # `_one_line_loop_addresses` reads that table.
             "-gdwarf-4",
             "-O0",
+            # Bounds-check `v[i]` and friends: an out-of-range read aborts instead of printing garbage.
+            "-D_GLIBCXX_ASSERTIONS",
             "-fno-omit-frame-pointer",
             "-include",
             PRELUDE_FILENAME,
@@ -2000,7 +2002,13 @@ def _expand_cpp_repeats(parts: list[str], limit: int = MAX_VALUE_ITEMS) -> list[
     return expanded
 
 
+# `-D_GLIBCXX_ASSERTIONS` failure (`a[5]` on a 3-element vector), printed into the program output:
+# `c:\...\stl_vector.h:1045: ... operator[](...) [with ...]: Assertion '__n < this->size()' failed.`
+LIBSTDCXX_ASSERTION = re.compile(r"(?:[A-Za-z]:)?[\\/][^\n:]*:\d+: [^\n]*?Assertion '([^'\n]*)' failed\.\r?\n?")
+
+
 def _clean_program_output(text: str) -> str:
+    text = LIBSTDCXX_ASSERTION.sub("", text)
     text = re.sub(r"\[Inferior\s+\d+[^\]]*\]\s*", "", text)
     cleaned: list[str] = []
     metadata = re.compile(
@@ -2062,6 +2070,13 @@ def _execution_status(output: str, errors: str) -> tuple[str, dict[str, str] | N
                 "type": "AssertionFailed",
                 "message": f"assert({condition}) failed." if condition else "An assert failed.",
             }
+        checked = LIBSTDCXX_ASSERTION.search(output) or LIBSTDCXX_ASSERTION.search(errors)
+        if checked:
+            condition = checked.group(1)
+            # An index check (`__n < this->size()`) is what `.at()` reports as out_of_range; others (`!this->empty()`) are not.
+            if "size()" in condition:
+                return "exception", {"type": "std::out_of_range", "message": f"Index out of range: {condition} failed."}
+            return "exception", {"type": "AssertionFailed", "message": f"Standard library check failed: {condition}."}
         # GDB prints the exit code in octal (`exited with code 012` is 10).
         raw = exit_match.group(1).strip()
         code = int(raw, 8) if re.fullmatch(r"[0-7]+", raw) else raw

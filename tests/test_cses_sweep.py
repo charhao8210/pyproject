@@ -143,6 +143,26 @@ def test_cpp_exit_codes_are_decimal_and_asserts_name_their_condition() -> None:
     assert failed == {"type": "AssertionFailed", "message": "assert(n > 0) failed."}
 
 
+@requires_cpp
+def test_cpp_out_of_range_subscript_is_a_runtime_error() -> None:
+    source = (
+        "#include <iostream>\n"
+        "#include <vector>\n"
+        "using namespace std;\n"
+        "int main() {\n"
+        "    vector<int> a = {2, 4, 6};\n"
+        "    cout << a[1];\n"
+        "    cout << a[5] << endl;\n"
+        "}\n"
+    )
+
+    result = run_debugger(source, language="cpp")
+    final = result["steps"][-1]
+    assert result["status"] == "exception" and final["line"] == 7
+    assert result["error"] == {"type": "std::out_of_range", "message": "Index out of range: __n < this->size() failed."}
+    assert final["stdout"] == "4"
+
+
 def test_only_lines_that_can_write_a_cached_value_force_a_reread() -> None:
     from app.cpp_runner import _may_write
 
