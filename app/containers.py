@@ -59,7 +59,12 @@ def entry_text(item: Any, language: str) -> str:
     if isinstance(item, str):
         return repr(item) if language == "python" else f"'{item}'" if len(item) == 1 else f'"{item}"'
     if isinstance(item, list):
-        return "[…]"
+        # A counts table per entry (`frames` of 36 element counts) reads only by its nonzero cells.
+        if not item:
+            return "[]"
+        cells = [f"[{index}]: {entry_text(part, language)}" for index, part in enumerate(item)
+                 if not (isinstance(part, (int, float)) and not isinstance(part, bool) and part == 0)]
+        return "  ".join(cells) if cells else "全 0"
     if isinstance(item, dict):
         return "{…}"
     return str(item)
