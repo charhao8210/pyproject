@@ -326,7 +326,8 @@ elements.rowResizers.forEach((resizer) => {
 });
 
 document.addEventListener("keydown", (event) => {
-    if (!state.result || [elements.editor, elements.stdinEditor].includes(document.activeElement)) return;
+    if (!state.result || document.activeElement === elements.editor) return;
+    if (document.activeElement === elements.stdinEditor && !elements.stdinEditor.readOnly) return;
     if (event.key === "ArrowLeft") {
         event.preventDefault();
         stepManually(state.currentStep - 1);
@@ -616,6 +617,12 @@ function updateRunButtons() {
         button.disabled = state.running || !state.choice;
     });
     elements.runButton.title = state.choice ? "" : "先在右邊選這個程式在做什麼";
+    // While Run waits, the algorithm, its variables and the test data stay as sent (the user's choice).
+    elements.chooser.querySelectorAll(".chooser-card, .chooser-select").forEach((control) => {
+        control.disabled = state.running;
+    });
+    // After Run the test data stays readable but fixed, like the code, until Edit code.
+    elements.stdinEditor.readOnly = state.running || !elements.sourceViewer.classList.contains("hidden");
 }
 
 // Candidates follow the code as it is typed, read by the backend a moment after typing stops.
@@ -1192,6 +1199,7 @@ function showEditor() {
     elements.sourceViewer.classList.add("hidden");
     elements.editorWrap.classList.remove("hidden");
     elements.editButton.classList.add("hidden");
+    elements.stdinEditor.readOnly = state.running;
     // Editing goes back to the chooser, so the algorithm can be changed before the next Run.
     showChooser(true);
     elements.editor.focus();

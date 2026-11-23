@@ -2644,8 +2644,20 @@ a.button {
     cursor: pointer;
 }
 
-.chooser-card:hover {
+.chooser-card:hover:not(:disabled) {
     border-color: var(--rule);
+}
+
+/* Locked while Run waits (updateRunButtons). */
+.chooser-card:disabled,
+.chooser-select:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+/* Fixed after Run like the code view: selectable, not editable. */
+#stdin-editor:read-only {
+    cursor: default;
 }
 
 .chooser-card.is-other {
