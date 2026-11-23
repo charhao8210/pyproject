@@ -110,7 +110,6 @@ const CHOICE_ICONS = {
     list: '<rect x="2" y="9" width="6" height="6" rx="1"/><path d="M8 12h3"/><rect x="11" y="9" width="6" height="6" rx="1"/><path d="M17 12h3"/><circle cx="21" cy="12" r="1"/>',
     bfs: '<circle cx="12" cy="5" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M11 6.8 7 16.2M13 6.8l4 9.4"/>',
     dfs: '<circle cx="17" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="7" cy="19" r="2"/><path d="m15.6 6.4-2.2 4.2M10.6 13.4l-2.2 4.2"/>',
-    path: '<circle cx="4" cy="15" r="2"/><circle cx="12" cy="8" r="2"/><circle cx="20" cy="15" r="2"/><path d="M5.6 13.6 10.4 9.4M13.6 9.4l4.8 4.2M6 15h12"/>',
     tree: '<circle cx="12" cy="4.5" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="4" cy="19.5" r="2"/><circle cx="10" cy="19.5" r="2"/><path d="m10.9 6.2-2.8 4.1M13.1 6.2l2.8 4.1M6 13.7l-1.1 4M8 13.7l1.1 4"/>',
     other: '<path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14"/><circle cx="12" cy="18" r=".6"/>',
 };
@@ -127,7 +126,6 @@ const ALGORITHM_CHOICES = [
     {group: "圖", items: [
         {id: "bfs", label: "BFS", hint: "圖或迷宮 + 上方 queue", icon: "bfs"},
         {id: "dfs", label: "DFS", hint: "遞迴或 stack 走訪", icon: "dfs"},
-        {id: "shortest_path", label: "Shortest path", hint: "距離標在節點旁", icon: "path"},
     ]},
     {group: "其他", items: [
         {id: "recursion", label: "Recursion", hint: "遞迴樹", icon: "tree"},
@@ -155,12 +153,6 @@ const CHOICE_SLOTS = {
         {slot: "graph", question: "迷宮或圖存在哪？", hint: "畫成格子，或點和線"},
         {slot: "stack", question: "stack 是哪個？", hint: "用遞迴寫就選「不用」", optional: true},
         {slot: "visited", question: "哪個記錄走過了？", hint: "走過的格子打 ✓", optional: true},
-    ],
-    shortest_path: [
-        {slot: "graph", question: "圖存在哪？", hint: "畫成點和線"},
-        {slot: "distance", question: "哪個記錄距離？", hint: "距離寫在點旁邊"},
-        {slot: "visited", question: "哪個記錄走過了？", hint: "確定的點打 ✓", optional: true},
-        {slot: "queue", question: "queue 是哪個？", hint: "畫在上面", optional: true},
     ],
     recursion: [],
     other: [],

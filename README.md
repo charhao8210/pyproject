@@ -8,7 +8,7 @@ A local web app that automates tracing a program by hand on paper, built for tea
 
 ### Before Run: pick the algorithm
 
-- Cards on the right tell the debugger what the program does: Array simulation, Sorting, Stack, Queue, Linked List, BFS, DFS, Shortest path, Recursion, or Other (let it guess; the drawing may be poor).
+- Cards on the right tell the debugger what the program does: Array simulation, Sorting, Stack, Queue, Linked List, BFS, DFS, Recursion, or Other (let it guess; the drawing may be poor).
 - Each card asks plain questions about which variables to draw (BFS asks for the graph, queue, visited, and distance) and pre-fills them from the code. Change any pick, or choose 「不用」 (none) for optional ones.
 - Run is disabled until a card is picked; Edit code brings the cards back.
 

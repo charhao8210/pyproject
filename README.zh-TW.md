@@ -10,7 +10,7 @@ Code Visual Debugger 是一套在本機執行的 Python／C++17 程式視覺化�
 
 ### 執行前：選擇演算法
 
-- 右邊的卡片告訴 Debugger 這個程式在做什麼：Array simulation、Sorting、Stack、Queue、Linked List、BFS、DFS、Shortest path、Recursion，或 Other（讓程式自己猜，可能畫得不好）。
+- 右邊的卡片告訴 Debugger 這個程式在做什麼：Array simulation、Sorting、Stack、Queue、Linked List、BFS、DFS、Recursion，或 Other（讓程式自己猜，可能畫得不好）。
 - 每張卡片用簡單的問題問要畫哪些變數（例如 BFS 問圖、queue、visited、距離），並依程式碼預先填好；選錯可以自己換，用不到的選「不用」。
 - 選了卡片才能 Run；按 Edit code 會回到選擇畫面。
 

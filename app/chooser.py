@@ -23,7 +23,6 @@ CHOICES: dict[str, tuple[str, tuple[str, ...]]] = {
     "linked_list": ("Linked List", ("node",)),
     "bfs": ("BFS", ("graph", "queue", "visited", "distance")),
     "dfs": ("DFS", ("graph", "stack", "visited")),
-    "shortest_path": ("Shortest path", ("graph", "distance", "visited", "queue")),
     "recursion": ("Recursion", ()),
     "other": ("Other", ()),
 }
@@ -33,7 +32,6 @@ SLOTS = ("array", "graph", "queue", "stack", "node", "distance", "visited")
 OPTIONAL_SLOTS = {
     ("bfs", "visited"), ("bfs", "distance"),
     ("dfs", "stack"), ("dfs", "visited"),
-    ("shortest_path", "visited"), ("shortest_path", "queue"),
 }
 
 # Which shapes of variable fit each slot, and the names put first.

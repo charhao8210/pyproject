@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class Choice(BaseModel):
     """The algorithm picked before Run and the variable for each of its slots (`chooser.CHOICES`)."""
 
-    algorithm: Literal["array", "sorting", "stack", "queue", "linked_list", "bfs", "dfs", "shortest_path", "recursion", "other"]
+    algorithm: Literal["array", "sorting", "stack", "queue", "linked_list", "bfs", "dfs", "recursion", "other"]
     variables: dict[str, str] = Field(default_factory=dict, max_length=8)
 
 

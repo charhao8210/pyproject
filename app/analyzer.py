@@ -548,7 +548,7 @@ def _loop_written_arrays(source: str, language: str) -> tuple[str, ...]:
 
 def _choice_plan(choice: dict[str, Any], scopes: list[dict[str, Any]], catalog: list[dict[str, Any]]) -> dict[str, Any]:
     """What a picked algorithm draws: its main renderer and variable, the container drawn
-    above a graph (BFS queue, DFS stack) and the per-vertex array (shortest path)."""
+    above a graph (BFS queue, DFS stack) and the per-vertex array (BFS distance)."""
     algorithm = choice["algorithm"]
     label, slots = CHOICES[algorithm]
     picked = {slot: str((choice.get("variables") or {}).get(slot) or "") for slot in slots}
@@ -1848,7 +1848,7 @@ def _graph_visualization(
             scope, node_ids, GRAPH_FRONTIER_NAMES if picks is None else tuple(filter(None, [picks.get("frontier")]))
         )
         if label_name is not None:
-            # Picked before Run (shortest path): that array, even when it also marks visits.
+            # Picked before Run (BFS distance): that array, even when it also marks visits.
             label_name, labels = _graph_labels(scope, numeric_nodes, {name}, (label_name,))
         else:
             label_name, labels = _graph_labels(scope, numeric_nodes, {name} if visited_name in GRAPH_LABEL_NAMES else {name, visited_name})

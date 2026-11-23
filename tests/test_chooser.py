@@ -176,8 +176,8 @@ def test_dfs_without_a_stack_draws_the_graph_alone() -> None:
     assert views and not any(view.get("container") for view in views)
 
 
-def test_shortest_path_labels_vertices_with_the_chosen_array() -> None:
-    result = run_debugger(PY_BFS, choice={"algorithm": "shortest_path", "variables": {"graph": "graph", "distance": "best"}})
+def test_bfs_distance_labels_vertices_with_the_chosen_array() -> None:
+    result = run_debugger(PY_BFS, choice={"algorithm": "bfs", "variables": {"graph": "graph", "distance": "best"}})
     labelled = [view for view in _ready(result) if view.get("labels")]
     assert labelled and all(view["labels"]["name"] == "best" for view in labelled)
 

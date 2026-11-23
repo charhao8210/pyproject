@@ -38,7 +38,6 @@
         {group: "選擇演算法（Run 之前）", term: "Linked List", tip: "鏈結串列：從選的節點指標（例如 head）開始，沿著 next 畫出方塊和箭頭。"},
         {group: "選擇演算法（Run 之前）", term: "BFS", tip: "廣度優先搜尋：畫選的圖或迷宮，上方畫選的 queue。"},
         {group: "選擇演算法（Run 之前）", term: "DFS", tip: "深度優先搜尋：畫選的圖或迷宮，上方畫選的 stack；用遞迴寫的選「遞迴，沒有 stack」。"},
-        {group: "選擇演算法（Run 之前）", term: "Shortest path", tip: "最短路徑：畫選的圖，節點旁邊標出選的距離陣列（例如 dist）的值。"},
         {group: "選擇演算法（Run 之前）", term: "Recursion", tip: "遞迴：畫遞迴樹，每個節點是一次呼叫和它的參數、回傳值。"},
         {group: "選擇演算法（Run 之前）", term: "Other", tip: "以上都不是：讓程式自己猜要怎麼畫，可能畫得不好。"},
         {group: "選擇演算法（Run 之前）", term: "picked before Run", tip: "圖是照你在 Run 之前選的演算法和變數畫的，不是猜的。要換就按 Edit code 回到選擇卡片。"},
