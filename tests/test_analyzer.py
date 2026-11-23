@@ -118,3 +118,15 @@ def test_boolean_visited_array_marks_node_indexes() -> None:
     assert view["renderer"] == "graph"
     assert view["visited"] == ["1"]
     assert view["current"] == "1"
+
+
+def test_graph_current_vertex_is_the_vertex_whose_neighbours_are_looped() -> None:
+    # `x` is not a name the graph view guesses; `for (int i : v[x])` says it is the vertex.
+    from app.analyzer import _graph_visualization, _neighbour_loops
+
+    loops = _neighbour_loops("void dfs(int x, int lt){\n  for(int i: v[x] ){ dfs(i, x); }\n}")
+    assert loops == (("v", "x"),)
+    scope = {"v": [[], [2, 3], [1, 4], [1], [2]], "x": 2, "lt": 1, "n": 4}
+    model = _graph_visualization(scope, "v", neighbour_loops=loops)
+    assert model["current"] == "2"
+    assert "x" in model["uses"]

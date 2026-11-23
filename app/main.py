@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .cpp_runner import CppCompilationError, CppToolchainError
-from .chooser import ranked_candidates
+from .chooser import character_maps, ranked_candidates
 from .models import CandidatesRequest, DebugRequest, DebugResponse
 from .runner import ExecutionTimeoutError, WorkerExecutionError, run_debugger
 from .validator import SourceValidationError
@@ -59,7 +59,7 @@ async def help_page(request: Request) -> HTMLResponse:
 def candidates(payload: CandidatesRequest) -> dict:
     """Variables of the code that fit each chooser slot, read before Run (nothing runs)."""
     slots, likely = ranked_candidates(payload.code, payload.language)
-    return {"slots": slots, "likely": likely}
+    return {"slots": slots, "likely": likely, "maps": character_maps(payload.code, payload.language)}
 
 
 def _with_language_hint(message: str, code: str, language: str) -> str:

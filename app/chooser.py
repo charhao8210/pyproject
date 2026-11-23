@@ -21,17 +21,18 @@ CHOICES: dict[str, tuple[str, tuple[str, ...]]] = {
     "stack": ("Stack", ("stack",)),
     "queue": ("Queue", ("queue",)),
     "linked_list": ("Linked List", ("node",)),
-    "bfs": ("BFS", ("graph", "queue", "visited", "distance")),
-    "dfs": ("DFS", ("graph", "stack", "visited")),
+    "bfs": ("BFS", ("graph", "current", "queue", "visited", "distance")),
+    "dfs": ("DFS", ("graph", "current", "stack", "visited")),
     "recursion": ("Recursion", ()),
     "other": ("Other", ()),
 }
-SLOTS = ("array", "graph", "queue", "stack", "node", "distance", "visited")
+SLOTS = ("array", "graph", "queue", "stack", "node", "distance", "visited", "current")
 # Slots the user may leave empty (「不用」): nothing is drawn for them then. They are pre-filled
 # only from a `likely` candidate, so a wrong guess does not tick cells (2026-11-17 design).
 OPTIONAL_SLOTS = {
     ("bfs", "visited"), ("bfs", "distance"),
     ("dfs", "stack"), ("dfs", "visited"),
+    ("bfs", "current"), ("dfs", "current"),
 }
 
 # Which shapes of variable fit each slot, and the names put first.
@@ -46,6 +47,7 @@ _FITS = {
     "node": ("node",),
     "distance": ("1d", "2d"),
     "visited": ("2d", "1d", "set"),
+    "current": ("int",),
 }
 _PREFERRED = {
     "array": ("arr", "a", "nums", "values", "data"),
@@ -55,7 +57,34 @@ _PREFERRED = {
     "node": ("head", "root", "first"),
     "distance": ("dist", "dis", "distance", "d", "dp", "depth", "level", "step", "steps", "cost", "time"),
     "visited": ("vis", "visited", "seen", "used", "done", "mark", "marked", "went", "vst", "book", "inq"),
+    "current": ("u", "node", "current", "vertex", "now", "cur"),
 }
+
+
+_NEIGHBOUR_LOOPS = (
+    re.compile(r"\bfor\s*\([^;:)]*:\s*([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s*\]\s*\)"),
+    re.compile(r"\bfor\s+[^:\n]*?\bin\s+([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s*\]\s*:"),
+    re.compile(r"\b([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s*\]\s*\.\s*size\s*\(\s*\)"),
+    re.compile(r"\blen\s*\(\s*([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s*\]\s*\)"),
+)
+
+
+def neighbour_loops(source: str) -> tuple[tuple[str, str], ...]:
+    """`(g, x)` for each loop over `g[x]`'s neighbours in the source, first seen first."""
+    found = sorted((match.start(), match.groups()) for pattern in _NEIGHBOUR_LOOPS for match in pattern.finditer(source))
+    return tuple(dict.fromkeys(groups for _, groups in found))
+
+
+def character_maps(source: str, language: str) -> list[str]:
+    """Names of the character maps (`char a[N][M]`, `vector<string>`) the code declares."""
+    try:
+        shapes = _cpp_shapes(source) if language == "cpp" else _python_shapes(source)
+    except (SyntaxError, ValueError):
+        return []
+    return [name for name, shape in shapes.items() if shape == "rows"]
+
+
+_COUNTER = re.compile(r"\bfor\s*\(\s*(?:[\w:<>]+\s+)?(\w+)\s*=|\bfor\s+(\w+)\s+in\s+range\(")
 
 
 def slot_candidates(source: str, language: str) -> dict[str, list[str]]:
@@ -71,21 +100,33 @@ def ranked_candidates(source: str, language: str) -> tuple[dict[str, list[str]],
     except (SyntaxError, ValueError):
         shapes = {}
     kinds = container_kinds(source, language)
+    looped = [vertex for _, vertex in neighbour_loops(source)]
+    # shortcut: one regex per language over the whole text, no scopes; a counter anywhere is skipped.
+    counters = {name for pair in _COUNTER.findall(source) for name in pair if name}
     result = {}
     likely = {}
     for slot in SLOTS:
         fits = _FITS[slot]
         # A list used as a queue holds whatever it holds (`todo = [[0, 1]]`, cells of a maze).
         names = [name for name, shape in shapes.items() if shape in fits or kinds.get(name) == slot]
+        if slot == "current":  # a looped name indexes the graph, so it is an integer even when the declarations miss it
+            names += [name for name in dict.fromkeys(looped) if name not in names]
+            shapes = {**shapes, **{name: "int" for name in looped}}
 
         def rank(name: str, slot: str = slot, fits: tuple[str, ...] = fits) -> tuple[int, int, int]:
-            used_as = 0 if kinds.get(name) == slot or shapes[name] == slot else 1
+            used_as = 0 if kinds.get(name) == slot or shapes[name] == slot or (slot == "current" and name in looped) else 1
+            if slot == "current" and name in looped:
+                if name in counters:
+                    return (0, 1, 0)  # a candidate, after the other looped names
+                return (0, -len(looped) + looped.index(name), 0)  # the looped vertex first
             preferred = _PREFERRED[slot]
             shape = fits.index(shapes[name]) if shapes[name] in fits else 0
             return (used_as, preferred.index(name) if name in preferred else len(preferred), shape)
 
         result[slot] = sorted(names, key=rank)
-        likely[slot] = [name for name in result[slot] if rank(name)[0] == 0 or name in _PREFERRED[slot]]
+        likely[slot] = [
+            name for name in result[slot] if (rank(name)[0] == 0 or name in _PREFERRED[slot]) and not (slot == "current" and name in counters)
+        ]
     return result, likely
 
 
@@ -117,6 +158,15 @@ def _python_shapes(source: str) -> dict[str, str]:
         shape = _python_shape(value, node_classes)
         if shape and name not in shapes:
             shapes[name] = shape
+    # Parameters, loop variables and plain assignments: candidates for the current vertex.
+    numbers = [(node.lineno, node.col_offset, node.arg) for node in ast.walk(tree) if isinstance(node, ast.arg)]
+    numbers += [(node.lineno, node.col_offset, node.id) for loop in ast.walk(tree) if isinstance(loop, ast.For) for node in ast.walk(loop.target) if isinstance(node, ast.Name)]
+    numbers += [
+        (line, column, name) for line, column, name, value in assignments
+        if _python_shape(value, node_classes) is None and not (isinstance(value, ast.Constant) and isinstance(value.value, str))
+    ]
+    for _, _, name in sorted(numbers):
+        shapes.setdefault(name, "int")
     return shapes
 
 
@@ -203,6 +253,13 @@ def _cpp_shapes(source: str) -> dict[str, str]:
             continue
         if kind == "matrix" and classified[1] == "text":
             shapes[name] = "rows"  # `char a[N][M]`: a character map
+            continue
+        if (
+            kind == "plain" and dimensions == 0 and classified[1] == ""
+            and not re.search(r"\b(?:char|bool|float|double)\b|pair\s*<", base)
+            and not re.search(rf"(?<![\w.:>]){re.escape(name)}\s*\(", line)
+        ):
+            shapes[name] = "int"
             continue
         shape = {
             "array": "1d", "vector": "1d", "bits": "1d",

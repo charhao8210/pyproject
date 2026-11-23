@@ -342,6 +342,10 @@ def test_chooser_slots_are_plain_questions_with_an_opt_out() -> None:
     assert "state.likely[slot]" in script
     # An optional slot nothing in the code fits is not shown (Dijkstra has no plain queue).
     assert "if (optional && !fitting.length) {" in script
+    # The current-vertex row follows the graph pick and is left out for a character map.
+    assert "現在走到哪個點？" in script and "這個點會塗黃" in script
+    assert "state.maps = payload.maps || []" in script
+    assert 'slot === "current" && (state.maps || []).includes(state.choice.variables.graph)' in script
 
 
 def test_code_in_the_other_language_switches_the_language_with_an_undo() -> None:

@@ -10,6 +10,47 @@ from app.chooser import ranked_candidates, slot_candidates
 from app.main import app
 from app.runner import run_debugger
 
+CPP_DFS_X = r"""#pragma GCC target("popcnt")
+#include <bits/stdc++.h>
+using namespace std;
+#define int long long
+const int maxn=1e6+10;
+const int mod=998244353;
+
+
+int n, a, b;
+vector<int> v[maxn];
+
+void dfs(int x, int lt){
+  cout<<x<<" ";
+  for(int i: v[x] ){
+    if(i==lt)  continue;
+    dfs(i, x);
+    cout<<x<<" ";
+  }
+
+}
+
+
+signed main() {
+  ios_base::sync_with_stdio(0);
+  cin.tie(0); cout.tie(0);
+
+  cin>>n;
+  for(int i=1; i<n; i++){
+    cin>>a>>b;
+    v[a].push_back(b);
+    v[b].push_back(a);
+  }
+  for(int i=1; i<=n; i++){
+    sort(v[i].begin(),v[i].end());
+  }
+  dfs(1, 1);
+
+  return 0;
+}
+"""
+
 PY_BFS = """
 n = 4
 graph = [[1, 2], [0, 3], [0], [1]]
@@ -78,7 +119,8 @@ def test_cpp_slots_are_filled_from_declarations() -> None:
     assert slots["stack"][0] == "st"
     assert slots["distance"][0] == "dis"
     assert slots["node"] == ["head"]
-    assert not {"n", "m", "main"} & {name for names in slots.values() for name in names}
+    assert not {"n", "m", "main"} & {name for slot, names in slots.items() if slot != "current" for name in names}
+    assert "main" not in slots["current"]
 
 
 def test_characters_fill_the_array_slot() -> None:
@@ -140,7 +182,7 @@ def test_without_a_pick_the_grid_still_guesses_but_leaves_the_queue_to_variables
 
 def test_broken_code_has_no_candidates() -> None:
     assert slot_candidates("def broken(:\n", "python") == {
-        "array": [], "graph": [], "queue": [], "stack": [], "node": [], "distance": [], "visited": [],
+        "array": [], "graph": [], "queue": [], "stack": [], "node": [], "distance": [], "visited": [], "current": [],
     }
 
 
@@ -323,3 +365,76 @@ def test_a_graph_ticks_the_picked_visited_array_under_any_name() -> None:
     views = _ready(run_debugger(code, choice={"algorithm": "bfs", "variables": choice}))
     assert sorted(views[-1]["visited"]) == ["0", "1", "2", "3"]
     assert all(view["labels"] is None for view in views)
+
+
+def test_current_slot_offers_integers_with_the_looped_vertex_first() -> None:
+    slots, likely = ranked_candidates(CPP_DFS_X, "cpp")
+    assert slots["current"][0] == "x"
+    assert {"lt", "i", "n", "a", "b"} <= set(slots["current"])
+    assert "main" not in slots["current"] and "v" not in slots["current"]
+    assert likely["current"] == ["x"]
+
+
+def test_python_bfs_offers_the_popped_vertex() -> None:
+    code = "from collections import deque\ng=[[1],[0]]\nq=deque([0])\nwhile q:\n    u = q.popleft()\n    for v in g[u]:\n        pass\n"
+    slots, likely = ranked_candidates(code, "python")
+    assert "u" in slots["current"] and likely["current"][0] == "u"
+
+
+def test_the_candidates_endpoint_lists_character_maps() -> None:
+    code = "#include <bits/stdc++.h>\nchar s[5][5];\nint main(){int x=0; s[x][0]='#';}\n"
+    response = TestClient(app).post("/api/candidates", json={"code": code, "language": "cpp"})
+    assert response.json()["maps"] == ["s"]
+
+
+PY_DFS_U = """g = [[1, 2], [0], [0]]
+seen = [False] * 3
+
+
+def dfs(u):
+    seen[u] = True
+    for w in g[u]:
+        if not seen[w]:
+            dfs(w)
+
+
+dfs(0)
+"""
+
+
+def test_no_current_when_opted_out() -> None:
+    result = run_debugger(PY_DFS_U, choice={"algorithm": "dfs", "variables": {"graph": "g", "current": ""}})
+    assert all(s["visualization"].get("current") is None for s in result["steps"] if s.get("visualization"))
+
+
+def test_python_picked_current_vertex_is_drawn() -> None:
+    result = run_debugger(PY_DFS_U, choice={"algorithm": "dfs", "variables": {"graph": "g", "current": "u"}})
+    currents = [s["visualization"].get("current") for s in result["steps"] if s["function"] == "dfs"]
+    assert "0" in currents and "1" in currents
+
+
+@requires_cpp
+def test_picked_current_vertex_is_drawn() -> None:
+    choice = {"algorithm": "dfs", "variables": {"graph": "v", "current": "x"}}
+    result = run_debugger(CPP_DFS_X, language="cpp", stdin_text="4\n1 2\n4 2\n3 1\n", choice=choice)
+    currents = [s["visualization"].get("current") for s in result["steps"] if s["function"] == "dfs"]
+    assert currents[:2] == ["1", "1"] and "2" in currents and "4" in currents
+    main_steps = [s for s in result["steps"] if s["function"] == "main" and s["line"] < 36]
+    assert all(s["visualization"].get("current") is None for s in main_steps)
+
+
+def test_a_looped_vertex_the_declarations_miss_is_still_offered() -> None:
+    cpp = "int n;\nvector<int> g[10];\nvoid dfs(int u) {\n    for (int v : g[u]) dfs(v);\n}\nint main() { dfs(1); }\n"
+    slots, likely = ranked_candidates(cpp, "cpp")
+    assert likely["current"][0] == "u" and "u" in slots["current"]
+    py = "from collections import deque\ng = [[1], []]\nq = deque([0])\nwhile q:\n    u, d = q.popleft()\n    for v in g[u]:\n        q.append((v, d + 1))\n"
+    assert ranked_candidates(py, "python")[1]["current"][0] == "u"
+
+
+def test_a_counting_loop_counter_is_not_the_default_vertex() -> None:
+    py = "from collections import deque\ng = [[1], []]\nn = 2\nfor i in range(n):\n    for y in g[i]:\n        pass\nq = deque([0])\nwhile q:\n    u = q.popleft()\n    for v in g[u]:\n        q.append(v)\n"
+    slots, likely = ranked_candidates(py, "python")
+    assert likely["current"][0] == "u" and "i" not in likely["current"] and "i" in slots["current"]
+    cpp = "int n;\nvector<int> g[10];\nvoid dfs(int u) {\n    for (int v : g[u]) dfs(v);\n}\nint main() {\n    for (int k = 1; k <= n; k++) for (int y : g[k]) n++;\n    dfs(1);\n}\n"
+    likely = ranked_candidates(cpp, "cpp")[1]
+    assert likely["current"][0] == "u" and "k" not in likely["current"]

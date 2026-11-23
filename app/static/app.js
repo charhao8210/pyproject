@@ -145,12 +145,14 @@ const CHOICE_SLOTS = {
     linked_list: [{slot: "node", question: "串列從哪個開始（head）？", hint: "畫成方塊和箭頭"}],
     bfs: [
         {slot: "graph", question: "迷宮或圖存在哪？", hint: "畫成格子，或點和線"},
+        {slot: "current", question: "現在走到哪個點？", hint: "這個點會塗黃", optional: true},
         {slot: "queue", question: "queue 是哪個？", hint: "畫在上面，排隊中的格子加虛線框"},
         {slot: "visited", question: "哪個記錄走過了？", hint: "走過的格子打 ✓", optional: true},
         {slot: "distance", question: "哪個記錄距離？", hint: "距離寫在格子上或點旁邊", optional: true},
     ],
     dfs: [
         {slot: "graph", question: "迷宮或圖存在哪？", hint: "畫成格子，或點和線"},
+        {slot: "current", question: "現在走到哪個點？", hint: "這個點會塗黃", optional: true},
         {slot: "stack", question: "stack 是哪個？", hint: "用遞迴寫就選「不用」", optional: true},
         {slot: "visited", question: "哪個記錄走過了？", hint: "走過的格子打 ✓", optional: true},
     ],
@@ -485,6 +487,7 @@ function setLanguage(nextLanguage, code = null, fromDraft = elements.editor.valu
     resetTraceView();
     state.candidates = {};
     state.likely = {};
+    state.maps = [];
     renderChooser();
     refreshCandidates();
     showEditor();
@@ -562,6 +565,11 @@ function renderChooserSlots() {
     const taken = new Set();
     elements.chooserSlots.replaceChildren(...slots.flatMap(({slot, question, hint, optional}) => {
         const names = state.candidates[slot] || [];
+        // A maze has no vertices to light, so the row is left out (graph is set by the row above).
+        if (slot === "current" && (state.maps || []).includes(state.choice.variables.graph)) {
+            state.choice.variables[slot] = "";
+            return [];
+        }
         // Any 1D array fits a queue or stack slot; an optional one is shown only when the code
         // really uses something that way. Dijkstra's priority_queue is not a queue here, and a
         // select offering only 「不用」 (or `vis`) would just puzzle, so the row is left out.
@@ -589,6 +597,7 @@ function renderChooserSlots() {
             variables[slot] = select.value;
             state.choice.picked = {...state.choice.picked, [slot]: true};
             saveChoices();
+            if (slot === "graph") renderChooserSlots();
         });
         const label = textSpan(question, "chooser-slot-question");
         if (optional) label.append(textSpan("可不選", "chooser-slot-optional"));
@@ -629,6 +638,7 @@ async function refreshCandidates() {
         if (code !== elements.editor.value || language !== state.language) return;
         state.candidates = payload.slots || {};
         state.likely = payload.likely || {};
+        state.maps = payload.maps || [];
         renderChooserSlots();
         if (state.choice) saveChoices();
     } catch {

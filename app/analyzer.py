@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable
 
-from .chooser import CHOICES
+from .chooser import CHOICES, neighbour_loops as _neighbour_loops
 from .containers import container_kinds, container_model, queue_companion
 from .linked_list import linked_list_model, pointer_targets
 from .loops import loop_jumps, loop_ranges
@@ -42,6 +42,9 @@ class AlgorithmProfile:
     reached_rules: tuple[tuple[str, str], ...] = ()
     # Names that point at a list node somewhere in the trace (`linked_list_model` draws them null).
     list_pointers: tuple[str, ...] = ()
+    # (graph, vertex variable) for every loop over a vertex's neighbours (`for (int i : v[x])`,
+    # `for y in g[x]`, `j < g[x].size()`): that variable is the vertex being visited.
+    neighbour_loops: tuple[tuple[str, str], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +150,7 @@ def analyze_execution(
         profile,
         subscripts=_subscripts(source),
         cell_subscripts=_cell_subscripts(source),
+        neighbour_loops=_neighbour_loops(source),
         pair_vertex=_pair_vertex_position(source),
     )
     kinds = container_kinds(source, language)
@@ -171,7 +175,7 @@ def analyze_execution(
             pointers.add(plan["name"])
         profile = replace(profile, list_pointers=tuple(sorted(pointers)))
     # Once an algorithm is picked, the View picker's grids and graphs mark only picked variables too.
-    view_picks = {key: plan.get(key, "") for key in ("visited", "distance", "frontier")} if plan else None
+    view_picks = {key: plan.get(key, "") for key in ("visited", "distance", "frontier", "current")} if plan else None
     source_lines = source.split("\n")
     recursion_tree, recursion_steps = (
         build_recursion_tree(steps, language)
@@ -562,6 +566,7 @@ def _choice_plan(choice: dict[str, Any], scopes: list[dict[str, Any]], catalog: 
         "visited": picked.get("visited", ""),
         "distance": picked.get("distance", ""),
         "frontier": picked.get("queue") or picked.get("stack") or "",
+        "current": picked.get("current", ""),
     }
 
     def values(name: str) -> list[Any]:
@@ -612,9 +617,9 @@ def _chosen_model(
     renderer, name = plan["renderer"], plan["name"]
     if not name:
         return {"renderer": renderer, "ready": False}
-    picks = {key: plan.get(key, "") for key in ("visited", "distance", "frontier")}
+    picks = {key: plan.get(key, "") for key in ("visited", "distance", "frontier", "current")}
     if renderer == "graph":
-        return _graph_visualization(scope, name, profile.pair_vertex, plan["labels"], picks, dict(profile.reached_rules))
+        return _graph_visualization(scope, name, profile.pair_vertex, plan["labels"], picks, dict(profile.reached_rules), profile.neighbour_loops)
     if renderer == "grid":
         model = _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts)
         if plan.get("plain") and model.get("ready"):
@@ -739,7 +744,7 @@ def _view_model(
     if renderer == "cells":
         return _cells_visualization(scope, profile, name, language, extents)
     if renderer == "graph":
-        return _graph_visualization(scope, name, profile.pair_vertex, None, picks, dict(profile.reached_rules))
+        return _graph_visualization(scope, name, profile.pair_vertex, None, picks, dict(profile.reached_rules), profile.neighbour_loops)
     if renderer in {"stack", "queue"}:
         return container_model(renderer, name, scope.get(name), line_text, language)
     if renderer == "linked_list":
@@ -1272,7 +1277,7 @@ def _visualization_for(
     if profile.renderer == "array":
         return _array_visualization(scope, profile, None, extents)
     if profile.renderer == "graph":
-        return _graph_visualization(scope, None, profile.pair_vertex)
+        return _graph_visualization(scope, None, profile.pair_vertex, neighbour_loops=profile.neighbour_loops)
     if profile.renderer in {"stack", "queue"}:
         return container_model(profile.renderer, profile.focus[0], scope.get(profile.focus[0]), line_text, language)
     if profile.renderer == "linked_list":
@@ -1777,6 +1782,7 @@ def _graph_visualization(
     label_name: str | None = None,
     picks: dict[str, str] | None = None,
     reached_rules: dict[str, str] | None = None,
+    neighbour_loops: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, Any]:
     for name, value in _named_values(scope, graph_name, ("graph", "g", "adj", "adjacency")):
         if not _is_adjacency(value, name) or (graph_name is None and name.lower() in NOT_A_GRAPH_NAMES):
@@ -1831,6 +1837,7 @@ def _graph_visualization(
         elif visited_name is None:
             visited_name, visited = _reached_vertices(scope, numeric_nodes)
             visited_value = scope.get(visited_name) if visited_name else []
+        node_ids = {str(node) for node in node_values}
         current_name = next(
             (
                 key
@@ -1839,10 +1846,23 @@ def _graph_visualization(
             ),
             None,
         )
+        if picks is not None:
+            # Chosen before Run: only that variable marks a vertex (「不用」 marks none).
+            picked_name = picks.get("current")
+            current_name = picked_name if picked_name and _is_index(scope.get(picked_name)) and str(scope[picked_name]) in node_ids else None
+        elif current_name is None:
+            # Whatever its name, the vertex whose neighbours the code loops over (`v[x]` → x).
+            current_name = next(
+                (
+                    vertex
+                    for graph, vertex in neighbour_loops
+                    if graph == name and _is_index(scope.get(vertex)) and str(scope[vertex]) in node_ids
+                ),
+                None,
+            )
         current = None if current_name is None else str(scope[current_name])
-        node_ids = {str(node) for node in node_values}
         checking = _checking_edge(scope, edges, current_name)
-        if checking is not None and current_name is None:
+        if picks is None and checking is not None and current_name is None:
             current_name, current = checking["from_name"], checking["source"]
         frontier_name, frontier, frontier_entries = _graph_frontier(
             scope, node_ids, GRAPH_FRONTIER_NAMES if picks is None else tuple(filter(None, [picks.get("frontier")]))
