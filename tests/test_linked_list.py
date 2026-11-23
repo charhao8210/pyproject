@@ -131,8 +131,8 @@ def _assert_null_head(view) -> None:
 def test_a_pointer_set_to_none_is_drawn_null_not_carried() -> None:
     steps = run_debugger(PY14)["steps"]
     _assert_null_head(_at_line(steps, 5))
-    # `head = Node(7)` calls `__init__`: its step shows the state once the call is back.
-    for line in (7, 8):
+    # `head = Node(7)` shows the state entering `__init__`; the next line has head set.
+    for line in (8,):
         pointed = _at_line(steps, line)
         assert [_texts(row) for row in pointed["rows"]] == [["7"]] and _pointers(pointed["rows"][0]) == {"head": "7"}
     emptied = _at_line(steps, 9)

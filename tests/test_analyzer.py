@@ -130,3 +130,23 @@ def test_graph_current_vertex_is_the_vertex_whose_neighbours_are_looped() -> Non
     model = _graph_visualization(scope, "v", neighbour_loops=loops)
     assert model["current"] == "2"
     assert "x" in model["uses"]
+
+
+def test_a_call_line_does_not_show_the_state_after_a_call_that_changes_the_view() -> None:
+    # Merge sort: `mergeSort(0, n - 1);` drew the sorted array, then its first line jumped back.
+    # User's choice 2026-11-23: a call line shows the state entering the call, however it is written.
+    for call in ("fill(0)", "done = fill(0)"):
+        source = f"""a = [3, 2, 1]
+def fill(i):
+    a[i] = 0
+    a[i + 1] = 0
+    return True
+{call}
+print(a)
+"""
+        steps = run_debugger(source, choice={"algorithm": "sorting", "variables": {"array": "a"}})["steps"]
+        shown: dict[int, list] = {}
+        for step in steps:
+            if step["event"] == "line":
+                shown.setdefault(step["line"], step["visualization"].get("values"))
+        assert (shown[6], shown[3], shown[4]) == ([3, 2, 1], [0, 2, 1], [0, 0, 1]), call
