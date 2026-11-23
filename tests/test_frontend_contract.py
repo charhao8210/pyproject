@@ -365,3 +365,16 @@ def test_views_keep_one_size_per_run_and_zoom_with_buttons() -> None:
     assert "function setupViewZoom" in script and "function runCompanion" in script
     assert "state.viewAreas.get(key)" in script
     assert "zoom: var(--view-zoom, 1)" in style
+
+
+def test_the_queue_beside_the_drawing_can_be_moved_above_it() -> None:
+    # The user's choice (mockup queue-side-mock.png, 2026-11-23): left by default, 上下 | 左右 switches, not saved.
+    template = Path("app/templates/index.html").read_text(encoding="utf-8")
+    script = Path("app/static/app.js").read_text(encoding="utf-8")
+    style = Path("app/static/style.css").read_text(encoding="utf-8")
+
+    assert 'id="companion-layout"' in template and 'data-layout="side" aria-pressed="true"' in template
+    assert 'companionLayout: "side"' in script and "function queueColumn" in script
+    assert ".algorithm-canvas.has-side-companion" in style
+    setup = script[script.index("function setupCompanionLayout"):script.index("function viewKey")]
+    assert "localStorage" not in setup and "savePreference" not in setup

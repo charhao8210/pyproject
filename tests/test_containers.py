@@ -54,4 +54,4 @@ def test_bfs_draws_its_queue_above_the_graph() -> None:
 def test_the_page_draws_stacks_and_queues() -> None:
     script = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
     assert "stack: renderStackAlgorithm" in script and "queue: renderQueueAlgorithm" in script
-    assert "visualization.container || run?.empty" in script and "queueCompanion(companion)" in script
+    assert "visualization.container || run?.empty" in script and "queueCompanion(companion, side)" in script

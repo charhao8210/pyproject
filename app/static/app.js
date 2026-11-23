@@ -54,6 +54,9 @@ const state = {
     viewAreas: new Map(),
     viewCompanions: new Map(),
     viewZoom: 1,
+    // BFS/DFS: the queue or stack left of the drawing ("side") or above it ("top"); not saved
+    // (the user's choice, mockup queue-side-mock.png, 2026-11-23).
+    companionLayout: "side",
     callChainPositions: new Map(),
     playback: {
         timer: null,
@@ -223,6 +226,7 @@ const elements = {
     chooserSlots: document.querySelector("#chooser-slots"),
     chooserRunButton: document.querySelector("#chooser-run-button"),
     variableFilterButton: document.querySelector("#variable-filter-button"),
+    companionLayout: document.querySelector("#companion-layout"),
     variableFilter: document.querySelector("#variable-filter"),
 };
 
@@ -371,6 +375,7 @@ restorePlaybackSpeed();
 setSound(readPreference("sound", false) === true, false);
 setupPanelToggles();
 setupViewZoom();
+setupCompanionLayout();
 state.drafts.python = elements.editor.value;
 state.stdinDrafts.python = elements.stdinEditor.value;
 restoreDrafts();
@@ -2106,19 +2111,56 @@ function renderAlgorithm(visualization) {
     state.drawingKey = viewKey(visualization);
     const run = runCompanion();
     const companion = visualization.container || run?.empty;
-    if (companion) {
-        // As tall as the Run's fullest queue, so the drawing under it never moves.
-        if (!("height" in run)) {
-            const fullest = queueCompanion(run.fullest);
-            elements.algorithmView.append(fullest);
-            run.height = fullest.offsetHeight;
-            fullest.remove();
-        }
-        const box = queueCompanion(companion);
-        box.style.minHeight = `${run.height}px`;
-        elements.algorithmView.append(box);
+    const draw = () => (renderers[visualization.renderer] || renderExecutionAlgorithm)(visualization);
+    elements.companionLayout.hidden = !companion;
+    if (!companion) {
+        draw();
+        return;
     }
-    (renderers[visualization.renderer] || renderExecutionAlgorithm)(visualization);
+    // Left of the drawing (a column) or above it (a row), as wide or tall as the Run's fullest
+    // queue, so the drawing beside it never moves.
+    const layout = state.companionLayout;
+    const side = layout === "side";
+    elements.algorithmView.classList.toggle("has-side-companion", side);
+    if (!(layout in run)) {
+        const fullest = queueCompanion(run.fullest, side);
+        elements.algorithmView.append(fullest);
+        run[layout] = side ? fullest.offsetWidth : fullest.offsetHeight;
+        fullest.remove();
+    }
+    const box = queueCompanion(companion, side);
+    // A fixed width beside the drawing: the size line wraps when a step adds a legend.
+    box.style[side ? "width" : "minHeight"] = `${run[layout]}px`;
+    elements.algorithmView.append(box);
+    if (!side) {
+        draw();
+        return;
+    }
+    // The renderers draw into and measure `elements.algorithmView`: point it at the right part.
+    const canvas = elements.algorithmView;
+    const main = document.createElement("div");
+    main.className = "companion-main";
+    canvas.append(main);
+    elements.algorithmView = main;
+    try {
+        draw();
+    } finally {
+        elements.algorithmView = canvas;
+    }
+}
+
+function setupCompanionLayout() {
+    elements.companionLayout.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-layout]");
+        if (!button || button.dataset.layout === state.companionLayout) return;
+        state.companionLayout = button.dataset.layout;
+        elements.companionLayout.querySelectorAll("button").forEach((item) => {
+            item.setAttribute("aria-pressed", String(item === button));
+        });
+        // The drawing has a new area: fit it again.
+        state.viewAreas.clear();
+        if (state.result?.steps.length) renderStep();
+    });
 }
 
 function viewKey(visualization) {
@@ -2524,11 +2566,28 @@ function renderQueueAlgorithm(view) {
     elements.algorithmView.append(containerMeta(view), queueBody(view));
 }
 
-function queueCompanion(view) {
+function queueCompanion(view, side = false) {
     const box = document.createElement("div");
     box.className = "queue-companion";
-    box.append(containerMeta(view), view.renderer === "stack" ? stackBody(view) : queueBody(view));
+    // A stack is drawn upright either way; a queue beside the drawing becomes a column.
+    box.append(containerMeta(view), view.renderer === "stack" ? stackBody(view) : side ? queueColumn(view) : queueBody(view));
     return box;
+}
+
+// A queue as a column: the front (popped next) on top, the newest entry at the bottom.
+function queueColumn(view) {
+    const entries = view.entries || [];
+    const body = document.createElement("div");
+    body.className = "queue-column";
+    body.append(textSpan("↑ pop (front)", "container-tag queue-end"));
+    if (!entries.length) body.append(textSpan("empty", "container-tag"));
+    entries.forEach((entry, position) => {
+        const gap = position ? entry.index - entries[position - 1].index - 1 : 0;
+        if (gap > 0) body.append(textSpan(`… ${gap} …`, "container-tag"));
+        body.append(containerCell(view, entry));
+    });
+    body.append(textSpan("↑ push (back)", "container-tag queue-end"));
+    return body;
 }
 
 function containerMeta(view, size = `size ${view.size}`) {

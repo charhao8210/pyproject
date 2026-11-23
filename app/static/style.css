@@ -1332,7 +1332,8 @@ h2 {
 }
 
 /* [+] [-] in the header scale the drawing; its size line and queue row keep their size. */
-.algorithm-canvas > :not(.algorithm-meta, .queue-companion, .algorithm-waiting) {
+.algorithm-canvas > :not(.algorithm-meta, .queue-companion, .algorithm-waiting, .companion-main),
+.companion-main > :not(.algorithm-meta, .algorithm-waiting) {
     zoom: var(--view-zoom, 1);
 }
 
@@ -1994,6 +1995,64 @@ h2 {
     margin-bottom: 12px;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--rule);
+}
+
+/* 左右: the queue or stack is a column left of the drawing (mockup queue-side-mock.png). */
+.algorithm-canvas.has-side-companion {
+    display: flex;
+    gap: 14px;
+}
+
+.has-side-companion > .queue-companion {
+    flex: none;
+    margin: 0;
+    padding: 0 14px 0 0;
+    border-bottom: 0;
+    border-right: 1px solid var(--rule);
+}
+
+.has-side-companion > .queue-companion .algorithm-meta {
+    flex-wrap: wrap;
+}
+
+.companion-main {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.queue-column {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 0;
+}
+
+.companion-layout {
+    display: inline-flex;
+    overflow: hidden;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+}
+
+.companion-layout[hidden] {
+    display: none;
+}
+
+.companion-layout button {
+    padding: 3px 9px;
+    border: 0;
+    background: transparent;
+    color: var(--pencil-muted);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.companion-layout button[aria-pressed="true"] {
+    background: var(--ink);
+    color: var(--sheet);
+    font-weight: 700;
 }
 
 /* ---------- Recursion tree ---------- */

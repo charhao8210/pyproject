@@ -302,8 +302,8 @@ def test_the_page_has_the_chooser() -> None:
     assert 'id="algorithm-chooser"' in page and 'id="chooser-run-button"' in page
     assert "const ALGORITHM_CHOICES" in script and '"/api/candidates"' in script
     assert "choice: state.choice" in script and "Run as " in script
-    # A DFS stack is drawn above the graph like a BFS queue.
-    assert 'view.renderer === "stack" ? stackBody(view) : queueBody(view)' in script
+    # A DFS stack is drawn beside the graph like a BFS queue (upright in both layouts).
+    assert 'view.renderer === "stack" ? stackBody(view) : side ? queueColumn(view) : queueBody(view)' in script
     assert '"picked before Run"' in (root / "app" / "static" / "terms.js").read_text(encoding="utf-8")
     assert "Run as" in (root / "app" / "templates" / "help.html").read_text(encoding="utf-8")
 

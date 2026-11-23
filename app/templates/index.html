@@ -148,6 +148,11 @@ main()</textarea>
                                 </label>
                                 <select id="view-variable-select" class="view-variable-select" aria-label="Variable to draw" hidden></select>
                                 <button id="variable-filter-button" class="panel-action" type="button" aria-expanded="false" aria-controls="variable-filter" disabled>變數 ▾</button>
+                                <!-- BFS/DFS: the queue or stack left of the drawing or above it. -->
+                                <div id="companion-layout" class="companion-layout" role="group" aria-label="Queue position" hidden>
+                                    <button type="button" data-layout="top" aria-pressed="false">上下</button>
+                                    <button type="button" data-layout="side" aria-pressed="true">左右</button>
+                                </div>
                                 <span id="algorithm-confidence" class="confidence-badge" data-term="guessed from the code">Not analyzed</span>
                                 <span id="algorithm-evidence" class="panel-meta">Run code to detect its structure</span>
                                 <button id="view-zoom-in" class="panel-action" type="button" aria-label="Draw larger">+</button>
