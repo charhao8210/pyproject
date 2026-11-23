@@ -1332,8 +1332,9 @@ h2 {
 }
 
 /* [+] [-] in the header scale the drawing; its size line and queue row keep their size. */
-.algorithm-canvas > :not(.algorithm-meta, .queue-companion, .algorithm-waiting, .companion-main),
-.companion-main > :not(.algorithm-meta, .algorithm-waiting) {
+.algorithm-canvas > :not(.algorithm-meta, .queue-companion, .algorithm-waiting, .companion-main, .merge-rows),
+.companion-main > :not(.algorithm-meta, .algorithm-waiting),
+.merge-row > :not(.algorithm-meta, .algorithm-waiting) {
     zoom: var(--view-zoom, 1);
 }
 
@@ -1417,6 +1418,7 @@ h2 {
 .legend-swatch.checking { height: 4px; border: 0; background: var(--highlighter); }
 .legend-swatch.written { border: 2px solid var(--write); }
 .legend-swatch.added { border: 2px solid var(--ink); background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.legend-swatch.done { background: var(--pencil); }
 .legend-swatch.on-stack { border: 1.5px solid var(--pencil); }
 .legend-swatch.returned { opacity: 0.45; }
 .legend-swatch.reading { border: 2px dashed var(--highlighter); }
@@ -2852,4 +2854,37 @@ a.button {
     color: var(--pencil-faint);
     font-family: var(--mono);
     font-size: 12px;
+}
+
+/* Merge sort: the call, then one bar row per list, sharing the canvas height. */
+.merge-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    height: 100%;
+}
+
+.merge-call {
+    flex: none;
+    align-self: flex-start;
+    font-family: var(--mono, monospace);
+    font-size: 13px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--pencil) 70%, transparent);
+}
+
+/* The bars' smallest plot plus its value, index and i / j rows; shorter rows cut the marks. */
+.merge-row {
+    flex: 1 0 165px;
+    overflow: hidden;
+}
+
+.merge-row .array-visualizer {
+    padding-top: 8px;
+}
+
+/* Entries a half has already given to the merged list. */
+.array-column.done .array-bar {
+    opacity: 0.35;
 }

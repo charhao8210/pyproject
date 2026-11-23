@@ -8,6 +8,8 @@ from typing import Any
 
 MAX_TREE_NODES = 400
 MAX_LABEL_LENGTH = 48
+# A list argument or return value shows this many entries, then `…`.
+MAX_LABEL_ITEMS = 8
 _CPP_CHAR_VALUE = re.compile(r"-?\d+ ('(?:\\.|[^'\\])*')")
 
 
@@ -170,7 +172,13 @@ def _format_value(value: Any) -> str:
     if kind in {"int", "float"}:
         return str(value.get("value"))
     if kind in {"list", "tuple", "set", "frozenset"}:
-        return f"{kind}[{len(value.get('items') or [])}]"
+        # The values themselves (user's choice 2026-11-23: `merge_sort([5,2,4])`, not `list[3]`).
+        items = value.get("items") or []
+        texts = [_format_value(item) for item in items[:MAX_LABEL_ITEMS]]
+        if len(items) > MAX_LABEL_ITEMS or value.get("truncated"):
+            texts.append("…")
+        opening, closing = {"list": "[]", "tuple": "()"}.get(kind, "{}")
+        return f"{opening}{','.join(texts)}{closing}"
     if kind == "dict":
         return f"dict[{len(value.get('entries') or [])}]"
     if kind == "reference":

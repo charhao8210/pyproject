@@ -92,6 +92,7 @@ const state = {
 const RENDERER_LABELS = {
     grid: "Grid",
     array: "Bars",
+    merge: "Merge",
     cells: "Cells",
     graph: "Graph",
     stack: "Stack",
@@ -2097,6 +2098,7 @@ function renderAlgorithm(visualization) {
     const renderers = {
         grid: renderGridAlgorithm,
         array: renderArrayAlgorithm,
+        merge: renderMergeAlgorithm,
         cells: renderCellsAlgorithm,
         graph: renderGraphAlgorithm,
         stack: renderStackAlgorithm,
@@ -2347,14 +2349,14 @@ function measureViewArea(meta) {
 function algorithmLegend(items) {
     const legend = document.createElement("div");
     legend.className = "algorithm-legend";
-    items.forEach(([className, label]) => {
+    items.forEach(([className, label, term]) => {
         const item = document.createElement("span");
         item.className = "legend-item";
         const swatch = document.createElement("span");
         swatch.className = `legend-swatch ${className}`;
         const text = document.createElement("span");
         text.textContent = label;
-        item.dataset.term = label;
+        item.dataset.term = term || label;
         item.append(swatch, text);
         legend.append(item);
     });
@@ -2373,8 +2375,10 @@ function renderArrayAlgorithm(view) {
     // "Infinity" placeholders (INF = 1e9) are drawn apart and do not set the scale.
     const infinite = new Set(view.infinite || []);
     const finite = values.map(Number).filter((value, index) => !infinite.has(index) && Number.isFinite(value));
-    const highest = Math.max(0, ...finite);
-    const lowest = Math.min(0, ...finite);
+    // Merge rows share one scale and column width (`scale`, `columns`), so bars compare across rows.
+    const highest = Math.max(0, ...finite, ...(view.scale || []));
+    const lowest = Math.min(0, ...finite, ...(view.scale || []));
+    const done = new Set(view.done || []);
     const markers = new Map();
     (view.markers || []).forEach((marker) => {
         if (!markers.has(marker.index)) markers.set(marker.index, []);
@@ -2389,8 +2393,9 @@ function renderArrayAlgorithm(view) {
     const chartPadding = {x: 36, y: 48};
     // Index label, marker row, and the gaps between them.
     const footSpace = 46;
+    const slots = Math.max(values.length, view.columns || 0);
     const columnWidth = Math.max(26, Math.min(72, Math.floor(
-        (area.width - chartPadding.x - columnGap * (values.length - 1)) / Math.max(1, values.length),
+        (area.width - chartPadding.x - columnGap * (slots - 1)) / Math.max(1, slots),
     )));
     // A label wider than its column is turned on its side instead of overlapping its neighbours.
     const longest = Math.max(1, ...values.map((value, index) => (infinite.has(index) ? 1 : texts[index].length)));
@@ -2416,6 +2421,7 @@ function renderArrayAlgorithm(view) {
         indexMarkers.forEach((marker) => column.classList.add(marker.role));
         if (written.has(index)) column.classList.add("written");
         if (added.has(index)) column.classList.add("added");
+        if (done.has(index)) column.classList.add("done");
         const plot = document.createElement("div");
         plot.className = "array-plot";
         plot.style.height = `${upper + lower}px`;
@@ -2469,6 +2475,44 @@ function renderArrayAlgorithm(view) {
     elements.algorithmView.append(chart);
 }
 
+// Merge sort (approved mockup merge-mock.png, option A): the call, then one bar row each for
+// the two halves and the list they are merged into (or this call's array before it splits).
+function renderMergeAlgorithm(view) {
+    if (!view.ready) {
+        renderAlgorithmWaiting("Waiting for the array to appear…");
+        return;
+    }
+    const canvas = elements.algorithmView;
+    const key = state.drawingKey;
+    const rows = view.rows || [];
+    const numbers = rows.flatMap((row) => (row.values || []).map(Number).filter(Number.isFinite));
+    const scale = [Math.max(0, ...numbers), Math.min(0, ...numbers)];
+    const columns = Math.max(0, ...rows.map((row) => (row.values || []).length));
+    const box = document.createElement("div");
+    box.className = "merge-rows";
+    if (view.call) box.append(textSpan(view.call, "merge-call"));
+    // Every row is in place before any is measured, so each gets its share of the height.
+    const parts = rows.map(() => {
+        const part = document.createElement("div");
+        part.className = "merge-row";
+        return part;
+    });
+    box.append(...parts);
+    canvas.append(box);
+    rows.forEach((row, index) => {
+        const part = parts[index];
+        // renderArrayAlgorithm draws into and measures `elements.algorithmView`: point it here.
+        elements.algorithmView = part;
+        state.drawingKey = `${key}:merge${rows.length}:${index}`;
+        try {
+            renderArrayAlgorithm({...row, scale, columns, carried: row.carried || view.carried});
+        } finally {
+            elements.algorithmView = canvas;
+            state.drawingKey = key;
+        }
+    });
+}
+
 // Summary and read/write legend shared by the bar and cell views.
 function indexedViewMeta(view, count) {
     const meta = document.createElement("div");
@@ -2491,6 +2535,7 @@ function indexedViewMeta(view, count) {
     if ((view.markers || []).some((marker) => marker.role === "active")) legend.push(["active", "Reading"]);
     if (view.written?.length) legend.push(["written", "Changed"]);
     if (view.added?.length) legend.push(["added", "New"]);
+    if (view.done?.length) legend.push(["done", `已放進 ${view.done_into}`, "Merged"]);
     if (legend.length) details.append(algorithmLegend(legend));
     meta.append(summary, details);
     return meta;

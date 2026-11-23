@@ -312,7 +312,7 @@ def test_help_page_and_hover_terms() -> None:
     # Every legend label the views draw has an explanation.
     for label in ("Visited", "Frontier", "Current", "Reading", "Changed", "New", "Blocked", "Edge being checked", "Returned"):
         assert f'term: "{label}"' in terms
-    assert "item.dataset.term = label" in script and "DebuggerTerms" in script
+    assert "item.dataset.term = term || label" in script and "DebuggerTerms" in script
 
 
 def test_graph_direction_switch_pending_views_and_nested_references() -> None:

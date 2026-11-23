@@ -162,6 +162,12 @@ def analyze_execution(
         profile = AlgorithmProfile("linked_list", "Linked list", "linked_list", 0.9, (f"nodes linked by next from {linked}",), (linked,))
     chosen = choice if choice and choice.get("algorithm") in CHOICES and choice["algorithm"] != "other" else None
     plan = _choice_plan(chosen, scopes, catalog) if chosen else None
+    if plan and chosen["algorithm"] == "sorting" and plan["renderer"] == "array":
+        # Merge sort that returns new lists: the picked array never changes, the merge happens
+        # in `result` (user's choice 2026-11-23, mockup merge-mock.png option A).
+        plan["merge"] = _merge_pattern(source)
+        if plan["merge"]:
+            plan["renderer"] = "merge"
     if plan:
         profile = replace(profile, kind=chosen["algorithm"], name=plan["label"], renderer=plan["renderer"], confidence=1.0, evidence=())
     if profile.renderer == "linked_list" or any(view["renderer"] == "linked_list" for view in catalog):
@@ -178,6 +184,8 @@ def analyze_execution(
         if any(view["renderer"] == "recursion_tree" for view in catalog)
         else (None, [])
     )
+    if plan and plan.get("merge") and recursion_tree:
+        plan["call_labels"] = {node["id"]: node["label"] for node in recursion_tree["nodes"] if node["parent"] is not None}
 
     usage = variable_usage(source, language, steps, scopes)
     loops = loop_jumps(steps, loop_ranges(source, language))
@@ -190,7 +198,10 @@ def analyze_execution(
     # The "infinity" placeholder values seen in each array so far (`_mark_infinite`).
     sentinels: dict[str, set[Any]] = {}
     spells_infinity = bool(_INFINITY_SPELLINGS.search(source))
+    frames = _frame_keys(steps, recursion_steps)
     for index, (step, scope) in enumerate(zip(steps, scopes)):
+        # A function's local seen in another call (merge sort's `a` after a return) is another object.
+        other_frame = index > 0 and frames[index] != frames[index - 1]
         step["usage"] = usage[index]
         step["loop"] = loops[index]
         step["inputs"] = inputs[index]
@@ -206,7 +217,7 @@ def analyze_execution(
             automatic = {"renderer": "recursion_tree", "ready": True, **recursion_steps[index]}
         visualization = _carry(AUTO_VIEW, automatic, last_ready, step)
         previous_scope = scopes[index - 1] if index else None
-        _mark_writes(visualization, previous.get(AUTO_VIEW), scope, previous_scope)
+        _mark_writes(visualization, previous.get(AUTO_VIEW), scope, previous_scope, _moved_local(visualization, step, steps[index - 1], other_frame))
         _mark_line_reads(visualization, step, scope, source_lines, language)
         _mark_infinite(visualization, sentinels, spells_infinity)
         if visualization.get("renderer") in {"graph", "grid"} and visualization.get("ready") and not visualization.get("carried"):
@@ -217,7 +228,7 @@ def analyze_execution(
                 else queue_companion(visualization, scope, kinds, line_text, language)
             )
             if companion is not None:
-                _mark_writes(companion, (previous.get(AUTO_VIEW) or {}).get("container"), scope, previous_scope)
+                _mark_writes(companion, (previous.get(AUTO_VIEW) or {}).get("container"), scope, previous_scope, _moved_local(companion, step, steps[index - 1], other_frame))
                 visualization = {**visualization, "container": companion, "uses": _unique_names([*visualization.get("uses", []), companion["name"]])}
         previous[AUTO_VIEW] = visualization
         step["visualization"] = visualization
@@ -229,7 +240,7 @@ def analyze_execution(
             recursion_state = recursion_steps[index] if recursion_steps else None
             model = _view_model(view, profile, scope, step, recursion_state, language, extents, line_text, view_picks)
             model = _carry(view["id"], model, last_ready, step)
-            _mark_writes(model, previous.get(view["id"]), scope, previous_scope)
+            _mark_writes(model, previous.get(view["id"]), scope, previous_scope, _moved_local(model, step, steps[index - 1], other_frame))
             _mark_line_reads(model, step, scope, source_lines, language)
             _mark_infinite(model, sentinels, spells_infinity)
             previous[view["id"]] = model
@@ -611,8 +622,77 @@ def _chosen_model(
         if recursion_state is None:
             return {"renderer": renderer, "ready": False}
         return {"renderer": renderer, "ready": True, **recursion_state}
+    if renderer == "merge":
+        return _merge_visualization(plan, profile, scope, step, extents, recursion_state)
     view = {"renderer": renderer, "variable": name}
     return _view_model(view, profile, scope, step, recursion_state, language, extents, line_text)
+
+
+# `result.append(left[i])`: a list filled from another one, entry by entry.
+_MERGE_PUSH = re.compile(r"\b(\w+)\s*\.\s*(?:append|push_back|emplace_back)\s*\(\s*(\w+)\s*\[\s*(\w+)\s*\]\s*\)")
+
+
+def _merge_pattern(source: str) -> dict[str, Any] | None:
+    """The list a merge fills and the two it takes from, each with its index (`left`, `i`)."""
+    parts: dict[str, dict[str, str]] = {}
+    for target, name, index in _MERGE_PUSH.findall(source):
+        if name != target:
+            parts.setdefault(target, {}).setdefault(name, index)
+    for target, sources in parts.items():
+        if len(sources) >= 2:
+            return {"into": target, "parts": list(sources.items())[:2]}
+    return None
+
+
+def _merge_visualization(
+    plan: dict[str, Any],
+    profile: AlgorithmProfile,
+    scope: dict[str, Any],
+    step: dict[str, Any],
+    extents: dict[str, tuple[int, int]],
+    recursion_state: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The two halves being merged and the list they go into, one bar row each; before both
+    halves exist, the picked array of this call alone. Entries a half has already given to the
+    merged list (below its index) are `done`."""
+    merge = plan["merge"]
+    merging = all(isinstance(scope.get(name), list) for name, _ in merge["parts"])
+    if merging:
+        rows = [*merge["parts"], (merge["into"], None)]
+        plan["merged"] = True
+    elif plan.get("merged") and step.get("function") in {"<module>", "main"}:
+        # Back outside the sort: the last merge (the sorted list) stays, as last known state.
+        return {"renderer": "merge", "ready": False}
+    else:
+        rows = [(plan["name"], None)]
+    models = []
+    for name, index in rows:
+        row = _array_visualization(scope, profile, name, extents)
+        if not row.get("ready"):
+            continue
+        if merging:
+            # `mid` splits `a`; on the halves and the merged list only their own indexes mark.
+            row["markers"] = [marker for marker in row.get("markers", []) if (name, marker["label"]) in profile.subscripts]
+            row["beyond"] = [entry for entry in row.get("beyond", []) if (name, entry["label"]) in profile.subscripts]
+            row["uses"] = _unique_names([name, *(item["label"] for item in [*row["markers"], *row["beyond"]])])
+        position = scope.get(index) if index else None
+        if isinstance(position, int) and not isinstance(position, bool) and row.get("values"):
+            row["done"] = list(range(min(max(position, 0), len(row["values"]))))
+            row["done_into"] = merge["into"]
+        models.append(row)
+    if not models:
+        return {"renderer": "merge", "ready": False}
+    model = {
+        "renderer": "merge",
+        "ready": True,
+        "name": plan["name"],
+        "rows": models,
+        "uses": _unique_names([name for row in models for name in row.get("uses", [row["name"]])]),
+    }
+    label = (plan.get("call_labels") or {}).get((recursion_state or {}).get("current"))
+    if label:
+        model["call"] = label
+    return model
 
 
 def _chosen_companion(plan: dict[str, Any], scope: dict[str, Any], line_text: str, language: str) -> dict[str, Any] | None:
@@ -766,8 +846,31 @@ def _carry(
         carried["current"] = None
     elif renderer in {"stack", "queue", "linked_list"}:
         carried["reading"] = []
+    elif renderer == "merge":
+        carried["rows"] = [{**row, "markers": [], "written": [], "added": [], "carried": True} for row in carried["rows"]]
     carried.pop("container", None)
     return carried
+
+
+def _frame_keys(steps: list[dict[str, Any]], recursion_steps: list[dict[str, Any]]) -> list[Any]:
+    """One key per step that changes whenever the step runs in another call.
+
+    The recursion tree's node tells sibling calls at one depth apart (C++ `fib(n-1) + fib(n-2)`
+    goes from one call's last stop straight to the next one's first); without it, the depth.
+    """
+    return [
+        (recursion_steps[index].get("current") if recursion_steps else None, int(step.get("depth", len(step.get("stack") or []))))
+        for index, step in enumerate(steps)
+    ]
+
+
+def _moved_local(model: dict[str, Any], step: dict[str, Any], previous_step: dict[str, Any], other_frame: bool) -> bool:
+    """Whether the model's variable is a function local and this step runs in another call."""
+    name = model.get("name")
+    return other_frame and any(
+        name in (candidate.get("locals") or {}) and candidate.get("function") != "<module>"
+        for candidate in (step, previous_step)
+    )
 
 
 def _mark_writes(
@@ -775,6 +878,7 @@ def _mark_writes(
     previous: dict[str, Any] | None,
     scope: dict[str, Any],
     previous_scope: dict[str, Any] | None,
+    other_call: bool = False,
 ) -> None:
     """Record which entries changed since the previous step (written, as opposed to read).
 
@@ -784,6 +888,13 @@ def _mark_writes(
     only moved down are not marked either.
     """
     renderer = model.get("renderer")
+    if renderer == "merge":
+        # Row by row, each against the same list in the previous step.
+        same = previous is not None and previous.get("renderer") == "merge" and not other_call and not model.get("carried")
+        old_rows = {row["name"]: row for row in previous.get("rows", [])} if same else {}
+        for row in model.get("rows", []):
+            _mark_writes(row, old_rows.get(row["name"]), scope, previous_scope)
+        return
     if renderer not in {"grid", "array", "cells", "stack", "queue", "linked_list"}:
         return
     if renderer == "linked_list":
@@ -797,6 +908,7 @@ def _mark_writes(
         return
     comparable = (
         model.get("ready")
+        and not other_call
         and not model.get("carried")
         and previous is not None
         and previous.get("ready")

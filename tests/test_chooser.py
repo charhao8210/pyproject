@@ -438,3 +438,63 @@ def test_a_counting_loop_counter_is_not_the_default_vertex() -> None:
     cpp = "int n;\nvector<int> g[10];\nvoid dfs(int u) {\n    for (int v : g[u]) dfs(v);\n}\nint main() {\n    for (int k = 1; k <= n; k++) for (int y : g[k]) n++;\n    dfs(1);\n}\n"
     likely = ranked_candidates(cpp, "cpp")[1]
     assert likely["current"][0] == "u" and "k" not in likely["current"]
+
+
+PY_MERGE_SORT = """def merge_sort(a):
+    if len(a) <= 1:
+        return a
+    mid = len(a) // 2
+    left = merge_sort(a[:mid])
+    right = merge_sort(a[mid:])
+    result = []
+    i = j = 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:
+            result.append(left[i])
+            i += 1
+        else:
+            result.append(right[j])
+            j += 1
+    result += left[i:]
+    result += right[j:]
+    return result
+
+
+a = [5, 2, 4, 6, 1, 3]
+print(*merge_sort(a))
+"""
+
+
+def test_a_local_of_another_call_is_never_marked_changed() -> None:
+    # User report 2026-11-23: each call's own `a` never changes, but returning to the caller
+    # compared its `a` with the callee's and marked [5] -> [5, 2, 4] New, [2, 4] -> [5, 2, 4] Changed.
+    steps = run_debugger(PY_MERGE_SORT, choice={"algorithm": "sorting", "variables": {"array": "a"}})["steps"]
+    views = [view for step in steps for view in (step["visualization"], step["views"]["array:a"]) if view.get("ready")]
+    assert views and all(not view.get("written") and not view.get("added") for view in views)
+
+
+def test_recursion_tree_labels_show_list_values() -> None:
+    # User's choice 2026-11-23: `merge_sort([5,2,4])` and `→ [2,4,5]`, not `list[3]`.
+    nodes = run_debugger(PY_MERGE_SORT, choice={"algorithm": "recursion", "variables": {}})["algorithm"]["recursion_tree"]["nodes"]
+    assert nodes[1]["label"] == "merge_sort([5,2,4,6,1,3])" and nodes[1]["return_value"] == "[1,2,3,4,5,6]"
+    assert nodes[2]["label"] == "merge_sort([5,2,4])" and nodes[2]["return_value"] == "[2,4,5]"
+
+
+def test_sorting_a_merge_sort_draws_the_halves_and_the_merged_list() -> None:
+    # User's choice 2026-11-23 (mockup merge-mock.png, option A): `a` never changes in a merge
+    # sort that returns new lists, so Sorting draws left / right / result while they exist.
+    result = run_debugger(PY_MERGE_SORT, choice={"algorithm": "sorting", "variables": {"array": "a"}})
+    assert result["algorithm"]["auto_renderer"] == "merge"
+    views = [step["visualization"] for step in result["steps"] if step["visualization"].get("ready")]
+    rows = [[row["name"] for row in view["rows"]] for view in views]
+    assert ["a"] in rows and ["left", "right", "result"] in rows
+    top = [view for view in views if view.get("call") == "merge_sort([5,2,4,6,1,3])" and len(view["rows"]) == 3]
+    assert any(view["rows"][2]["values"] == [1, 2, 3, 4, 5, 6] for view in top)
+    # Entries below i / j went into result already; only a half's own index marks it.
+    left = next(view["rows"][0] for view in top if view["rows"][0].get("done") == [0])
+    assert left["done_into"] == "result" and [marker["label"] for marker in left["markers"]] == ["i"]
+    assert all(marker["label"] != "mid" for view in top for row in view["rows"] for marker in row["markers"])
+    assert [2] in [view["rows"][2].get("added") for view in top]
+    # Back at module level the finished merge stays, not the unsorted input.
+    final = result["steps"][-1]["visualization"]
+    assert final.get("carried") and final["rows"][2]["values"] == [1, 2, 3, 4, 5, 6]
