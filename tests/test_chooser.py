@@ -498,3 +498,39 @@ def test_sorting_a_merge_sort_draws_the_halves_and_the_merged_list() -> None:
     # Back at module level the finished merge stays, not the unsorted input.
     final = result["steps"][-1]["visualization"]
     assert final.get("carried") and final["rows"][2]["values"] == [1, 2, 3, 4, 5, 6]
+
+
+PY_ISLANDS = """grid = ["#.#", "#..", "..#"]
+n, m = 3, 3
+visited = [[False] * m for _ in range(n)]
+
+
+def dfs(x, y):
+    if x < 0 or y < 0 or x >= n or y >= m:
+        return
+    if grid[x][y] != '#' or visited[x][y]:
+        return
+    visited[x][y] = True
+    dfs(x + 1, y)
+    dfs(x, y + 1)
+
+
+for i in range(n):
+    for j in range(m):
+        if grid[i][j] == '#' and not visited[i][j]:
+            dfs(i, j)
+"""
+
+
+def test_land_marked_visited_is_not_a_wall() -> None:
+    # `#` is the land counted here: the picked visited table ticks it, so it is not drawn as walls.
+    result = run_debugger(PY_ISLANDS, choice={"algorithm": "dfs", "variables": {"graph": "grid", "visited": "visited"}})
+    last = result["steps"][-1]["visualization"]
+    assert last["walls"] == []
+    assert last["visited"] == [[True, False, True], [True, False, False], [False, False, True]]
+
+
+def test_a_pair_subscripting_two_tables_is_read_out_once() -> None:
+    result = run_debugger(PY_ISLANDS, choice={"algorithm": "dfs", "variables": {"graph": "grid", "visited": "visited"}})
+    readouts = [step["visualization"].get("coordinates") or [] for step in result["steps"]]
+    assert any(readouts) and all(len(lines) == len(set(lines)) for lines in readouts)

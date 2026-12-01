@@ -15,13 +15,14 @@ MODULE_MEMBERS: dict[str, frozenset[str]] = {
     }),
     "bisect": frozenset({"bisect", "bisect_left", "bisect_right", "insort", "insort_left", "insort_right"}),
     "collections": frozenset({"deque", "defaultdict", "Counter"}),
+    "functools": frozenset({"cmp_to_key"}),
     "math": frozenset({
         "acos", "asin", "atan", "atan2", "ceil", "comb", "cos", "dist", "e", "exp", "factorial",
         "floor", "fsum", "gcd", "hypot", "inf", "isqrt", "lcm", "log", "log10", "log2", "perm",
         "pi", "pow", "prod", "sin", "sqrt", "tan", "trunc",
     }),
 }
-SAFE_IMPORT_MESSAGE = "Only these modules can be imported: sys, collections (deque, defaultdict, Counter), heapq, bisect, math."
+SAFE_IMPORT_MESSAGE = "Only these modules can be imported: sys, collections (deque, defaultdict, Counter), functools (cmp_to_key), heapq, bisect, math."
 
 
 @dataclass(frozen=True)

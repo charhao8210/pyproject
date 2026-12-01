@@ -3,6 +3,7 @@ from __future__ import annotations
 import bisect as _bisect
 import builtins
 import collections as _collections
+import functools as _functools
 import heapq as _heapq
 import io
 import math as _math
@@ -141,7 +142,7 @@ def _safe_builtins(
     # imports is impossible (the validator checks the same list).
     modules = {
         name: SimpleNamespace(**{member: getattr(module, member) for member in MODULE_MEMBERS[name] if hasattr(module, member)})
-        for name, module in {"heapq": _heapq, "bisect": _bisect, "collections": _collections, "math": _math}.items()
+        for name, module in {"heapq": _heapq, "bisect": _bisect, "collections": _collections, "functools": _functools, "math": _math}.items()
     }
     modules["sys"] = safe_sys
 

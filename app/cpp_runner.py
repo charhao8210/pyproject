@@ -66,7 +66,8 @@ UNREADABLE_VALUES = ("<optimized out>", "<unavailable>", "<error")
 # Static initialization and atexit destructor thunks attribute their code to
 # global declaration lines; they are not user execution steps.
 COMPILER_GENERATED_FUNCTION = re.compile(
-    r"^(?:__static_initialization_and_destruction_\d+|_GLOBAL__sub_I_|__tcf_\d+|__cxx_global_var_init)"
+    # GCC 16 names a global's destructor thunk after it (`__tcfgraph`), older ones `__tcf_0`.
+    r"^(?:__static_initialization_and_destruction_\d+|_GLOBAL__sub_I_|__tcf\w*|__cxx_global_var_init)"
 )
 
 # Force stdout to be unbuffered so output appears at the step that produced it
@@ -86,8 +87,12 @@ struct PvdbgUnbufferedOutput {
 }
 
 // Called from GDB: the size of a buffer up to and including its last nonzero byte.
-extern "C" __attribute__((used, noinline, optimize("O2")))
+// Eight bytes a step instead of `optimize("O2")`: optimised code gives the file location lists,
+// and GDB 17 then trusts them and puts a breakpoint on `int f(int n) {` before `n` is stored.
+extern "C" __attribute__((used, noinline))
 unsigned long long pvdbg_used_bytes(const unsigned char *data, unsigned long long size) {
+    unsigned long long word;
+    while (size >= 8 && (__builtin_memcpy(&word, data + size - 8, 8), word == 0)) size -= 8;
     while (size > 0 && data[size - 1] == 0) --size;
     return size;
 }
@@ -1614,17 +1619,22 @@ def _parse_stack(text: str, model: SourceModel | None = None) -> list[dict[str, 
     # `args` keeps GDB's argument text so the recursion tree can label calls and tell
     # sibling calls at the same depth apart.
     pattern = re.compile(
-        rf"^#\d+\s+(?:0x[0-9a-f]+\s+in\s+)?(.+?)\s*\((.*)\)[^\n]*?\s+at\s+{re.escape(CPP_FILENAME)}:(\d+)",
+        rf"^#\d+\s+(?:(0x[0-9a-f]+)\s+in\s+)?(.+?)\s*\((.*)\)[^\n]*?\s+at\s+{re.escape(CPP_FILENAME)}:(\d+)",
         re.IGNORECASE,
     )
     for line in text.splitlines():
         match = pattern.search(line.strip())
         if match:
-            frames.append({
-                "function": _frame_name(line, match.group(1).strip(), int(match.group(3)), model),
-                "line": int(match.group(3)),
-                "args": match.group(2).strip(),
-            })
+            frame: dict[str, str | int] = {
+                "function": _frame_name(line, match.group(2).strip(), int(match.group(4)), model),
+                "line": int(match.group(4)),
+                "args": match.group(3).strip(),
+            }
+            # A caller's return address: which call made the frame below (`f(n - 1)` or `f(n - 2)`).
+            # Not the stopped frame's: a `break *0x…` stop prints one, and `_same_stop` compares stacks.
+            if match.group(1) and frames:
+                frame["pc"] = match.group(1)
+            frames.append(frame)
     frames.reverse()
     return frames
 

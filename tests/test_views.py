@@ -125,6 +125,28 @@ def test_gdb_backtrace_keeps_call_arguments() -> None:
 
 
 @requires_cpp
+def test_cpp_recursion_tree_keeps_a_sibling_call_that_never_left_its_first_line() -> None:
+    # fib(1) returns from its first line, so fib(0) only differs by the caller's call site.
+    source = """\
+int fib(int n) {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+int main() {
+    return fib(4) > 0 ? 0 : 1;
+}
+"""
+    result = run_debugger(source, language="cpp")
+
+    nodes = result["algorithm"]["recursion_tree"]["nodes"]
+    assert [(node["label"], node["parent"]) for node in nodes] == [
+        ("main()", None),
+        ("fib(4)", 0), ("fib(3)", 1), ("fib(2)", 2), ("fib(1)", 3), ("fib(0)", 3),
+        ("fib(1)", 2), ("fib(2)", 1), ("fib(1)", 7), ("fib(0)", 7),
+    ]
+
+
+@requires_cpp
 def test_cpp_recursion_tree_labels_calls_with_char_arguments() -> None:
     source = """\
 #include <iostream>

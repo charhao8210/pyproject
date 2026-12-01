@@ -42,6 +42,8 @@ class AlgorithmProfile:
     # (graph, vertex variable) for every loop over a vertex's neighbours (`for (int i : v[x])`,
     # `for y in g[x]`, `j < g[x].size()`): that variable is the vertex being visited.
     neighbour_loops: tuple[tuple[str, str], ...] = ()
+    # Wall characters a visited table marks somewhere in the trace: land, not walls (`_land_characters`).
+    land: frozenset[str] = frozenset()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -193,6 +195,8 @@ def analyze_execution(
     extents = {**_grid_extents(scopes)}
     picked_tables = tuple(name for name in ((plan or {}).get("visited"), (plan or {}).get("distance")) if name)
     profile = replace(profile, reached_rules=_reached_rules(scopes, picked_tables))
+    visited_names = ("vis", "visited", "seen", (plan or {}).get("visited") or "")
+    profile = replace(profile, land=_land_characters(scopes, visited_names, dict(profile.reached_rules)))
     last_ready: dict[str, dict[str, Any]] = {}
     previous: dict[str, dict[str, Any]] = {}
     # The "infinity" placeholder values seen in each array so far (`_mark_infinite`).
@@ -613,7 +617,7 @@ def _chosen_model(
     if renderer == "graph":
         return _graph_visualization(scope, name, plan["labels"], picks, dict(profile.reached_rules), profile.neighbour_loops)
     if renderer == "grid":
-        model = _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts)
+        model = _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts, profile.land)
         if plan.get("plain") and model.get("ready"):
             # Characters being simulated, not a maze: `#` is a character, and cells carry indexes.
             model.update(walls=[], plain=True)
@@ -799,7 +803,7 @@ def _view_model(
 ) -> dict[str, Any]:
     renderer, name = view["renderer"], view["variable"]
     if renderer == "grid":
-        return _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts)
+        return _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts, profile.land)
     if renderer == "array":
         return _array_visualization(scope, profile, name, extents)
     if renderer == "cells":
@@ -1366,7 +1370,7 @@ def _visualization_for(
     language: str = "cpp",
 ) -> dict[str, Any]:
     if profile.renderer == "grid":
-        return _grid_visualization(scope, step, None, extents, dict(profile.reached_rules), None, profile.cell_subscripts)
+        return _grid_visualization(scope, step, None, extents, dict(profile.reached_rules), None, profile.cell_subscripts, profile.land)
     if profile.renderer == "array":
         return _array_visualization(scope, profile, None, extents)
     if profile.renderer == "graph":
@@ -1419,10 +1423,12 @@ def _grid_visualization(
     reached_rules: dict[str, str] | None = None,
     picks: dict[str, str] | None = None,
     cell_subscripts: tuple[tuple[str, str, str], ...] = (),
+    land: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """`picks` (chosen before Run) names the visited table, the distance table written on
     the cells and the queue or stack in the frontier; then nothing is guessed by name.
-    `cell_subscripts` (`a[rr][cc]` in the code) mark the current cell of a drawn grid."""
+    `cell_subscripts` (`a[rr][cc]` in the code) mark the current cell of a drawn grid.
+    `land`: wall characters the search walks on (`_land_characters`), drawn as cells."""
     if name is None:
         # A character map (the maze, the board) is the grid; tables beside it only mark it.
         grid_name, grid = _character_map(scope)
@@ -1438,14 +1444,14 @@ def _grid_visualization(
         return {"renderer": "grid", "ready": False}
     rows = _normalize_grid(_used_rows(grid))
     names = [grid_name]
-    walls = _wall_cells(rows)
+    walls = _wall_cells(rows, land)
     # A character map (`a`) and a number table (`dp`) are drawn as one grid: the map
     # while the table is still all zero (the input is being read), then the table's
     # numbers with the map's walls kept in place.
     pair = _map_and_table(scope) if picks is None else _picked_table(scope, grid_name, grid, picks.get("distance"))
     if pair is not None:
         (map_name, map_rows), (table_name, table_rows) = pair
-        walls = _wall_cells(map_rows)
+        walls = _wall_cells(map_rows, land)
         filled = any(_has_content(cell) for row in table_rows for cell in row)
         height = max(len(map_rows), len(table_rows))
         width = max((len(row) for row in [*map_rows, *table_rows]), default=0)
@@ -1640,13 +1646,45 @@ def _map_and_table(
     return character_grid, number_grid
 
 
-def _wall_cells(rows: list[list[Any]]) -> set[tuple[int, int]]:
+def _wall_cells(rows: list[list[Any]], land: frozenset[str] = frozenset()) -> set[tuple[int, int]]:
     return {
         (row_index, column_index)
         for row_index, row in enumerate(rows)
         for column_index, cell in enumerate(row)
-        if isinstance(cell, str) and cell in WALL_CHARACTERS
+        if isinstance(cell, str) and cell in WALL_CHARACTERS and cell not in land
     }
+
+
+def _land_characters(
+    scopes: list[dict[str, Any]],
+    visited_names: tuple[str, ...],
+    rules: dict[str, str],
+) -> frozenset[str]:
+    """Wall characters (`#`) a visited table marks on a character map somewhere in the trace:
+    the land a search walks on (counting islands of `#`), so drawn as cells, not walls."""
+    land: set[str] = set()
+    measured: set[tuple[int, int]] = set()
+    for scope in scopes:
+        tables = [(name, scope[name]) for name in visited_names if _is_grid(scope.get(name))]
+        if not tables:
+            continue
+        for grid in scope.values():
+            if not isinstance(grid, list) or not grid or not all(isinstance(row, str) for row in grid):
+                continue
+            rows = _normalize_grid(_used_rows(grid))
+            width = max((len(row) for row in rows), default=0)
+            for name, table in tables:
+                if (id(grid), id(table)) in measured:
+                    continue
+                measured.add((id(grid), id(table)))
+                marks = _reached_marks(table, len(rows), width, rules.get(name)) or []
+                land.update(
+                    cell
+                    for row, mark_row in zip(rows, marks)
+                    for cell, mark in zip(row, mark_row)
+                    if mark and cell in WALL_CHARACTERS
+                )
+    return frozenset(land)
 
 
 def _cell(rows: list[list[Any]], row: int, column: int, blank: Any) -> Any:
@@ -2322,7 +2360,8 @@ def _active_cells(
         ("x", "y", "current"),
     )
     roles = {frozenset(pattern[:2]): pattern[2] for pattern in patterns}
-    by_code = [(row, column, roles.get(frozenset((row, column)), "current")) for row, column in indexed]
+    # `grid[x][y]` and `dist[x][y]` name one pair: one readout.
+    by_code = [(row, column, roles.get(frozenset((row, column)), "current")) for row, column in dict.fromkeys(indexed)]
     taken = {frozenset(pair[:2]) for pair in by_code}
     patterns = (*by_code, *(pattern for pattern in patterns if guess and frozenset(pattern[:2]) not in taken))
     cells: list[dict[str, Any]] = []

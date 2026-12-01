@@ -53,6 +53,7 @@ def test_a_program_past_both_limits_is_a_step_limit_without_a_hidden_terminal_st
         ("import heapq\nh = [3, 1, 2]\nheapq.heapify(h)\nprint(h[0])\n", "1\n"),
         ("import math\nprint(math.sqrt(16))\n", "4.0\n"),
         ("from bisect import bisect_left\nprint(bisect_left([1, 3, 5], 3))\n", "1\n"),
+        ("from functools import cmp_to_key\nprint(sorted([3, 1, 2], key=cmp_to_key(lambda a, b: b - a)))\n", "[3, 2, 1]\n"),
         ("import sys\nsys.setrecursionlimit(10000)\nprint(1)\n", "1\n"),
         ("print(1)\nexit()\nprint(2)\n", "1\n"),
         ("import sys\ndef stop():\n    sys.exit(0)\nprint(1)\nstop()\nprint(2)\n", "1\n"),

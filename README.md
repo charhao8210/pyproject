@@ -122,7 +122,7 @@ The browser never interprets program semantics; it only draws the JSON the backe
 ## Limitations
 
 - Built for small inputs: at most 5,000 steps are shown. Python runs up to 50,000 steps and 3 s (the page says how many steps ran and how the run ended); C++ up to 30 s, and a line inside a loop stops at most 1,000 times, after which it runs on without stopping and the page names the skipped lines.
-- Python can import only `sys` (`stdin`, `exit`, `setrecursionlimit`), `collections` (`deque`, `defaultdict`, `Counter`), `heapq`, `bisect`, and `math`; `open`, `eval`, `exec`, async, threads, file I/O, network, and third-party libraries are not available.
+- Python can import only `sys` (`stdin`, `exit`, `setrecursionlimit`), `collections` (`deque`, `defaultdict`, `Counter`), `functools` (`cmp_to_key`), `heapq`, `bisect`, and `math`; `open`, `eval`, `exec`, async, threads, file I/O, network, and third-party libraries are not available.
 - C++ relies on GCC, GDB, and libstdc++ internals; MSVC's STL and libc++ are not supported. Decoded: `vector` (including `vector<bool>`), `string`, native arrays, `std::array`, `pair`, `queue` / `stack` / `deque`, `priority_queue`, and `set` / `multiset` / `map` / `multimap` of builtin or pair elements. `unordered_*` shows "contents not decoded"; 3D arrays are not read.
 - Containers are read up to 50 items and 4 levels deep, strings up to 1,000 characters, output up to 100,000 characters.
 - With Other the algorithm is guessed from the code and may be drawn wrong; a graph's direction is guessed too and can be changed above the graph.

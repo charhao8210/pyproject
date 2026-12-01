@@ -101,7 +101,10 @@ def _frame_at(frames: list[dict[str, Any]], depth: int, level: int) -> dict[str,
 def _shared_depth(previous: list[dict[str, Any]], frames: list[dict[str, Any]]) -> int:
     depth = 0
     for before, now in zip(previous, frames):
-        if before.get("function") != now.get("function"):
+        # C++ callers carry their return address (`pc`): a frame made by another call site is
+        # a new call (`fib(n - 1)` returned, `fib(n - 2)` began) even if it never left its first line.
+        caller_moved = depth > 0 and previous[depth - 1].get("pc") != frames[depth - 1].get("pc")
+        if before.get("function") != now.get("function") or caller_moved:
             break
         depth += 1
     return depth
