@@ -98,6 +98,16 @@ def test_run_and_play_burst_and_sounds_start_off() -> None:
     assert "prefers-reduced-motion: reduce" in effects
 
 
+def test_float_easter_egg_plays_once_per_run_at_its_step() -> None:
+    script = Path("app/static/app.js").read_text(encoding="utf-8")
+    effects = Path("app/static/effects.js").read_text(encoding="utf-8")
+
+    assert 'step.stdout?.includes("0.30000000000000004")' in script
+    assert "state.floatEggShown = false;" in script
+    assert "function floatCrash()" in effects
+    assert "修好它" in effects
+
+
 def test_view_and_variable_can_be_chosen_by_hand() -> None:
     template = Path("app/templates/index.html").read_text(encoding="utf-8")
     script = Path("app/static/app.js").read_text(encoding="utf-8")

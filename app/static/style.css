@@ -2478,6 +2478,83 @@ kbd {
 }
 
 /* Run/Play click streaks (effects.js) are drawn above everything and never take clicks. */
+.float-egg {
+    position: fixed;
+    inset: 0;
+    z-index: 1001;
+    display: grid;
+    place-items: center;
+}
+
+.float-egg-cracks {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: var(--pencil);
+    stroke-width: 2px;
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+
+.float-egg-cracks polyline {
+    vector-effect: non-scaling-stroke;
+}
+
+/* Falling panels would otherwise stretch the page and show scrollbars. */
+.float-egg-open {
+    overflow: hidden;
+}
+
+.float-egg.is-cracked .float-egg-cracks {
+    opacity: 0.8;
+}
+
+.float-egg-card {
+    position: relative;
+    display: none;
+    max-width: calc(100vw - 32px);
+    padding: 18px 24px;
+    border: 2px solid var(--highlighter);
+    border-radius: 8px;
+    background: var(--sheet-raised);
+    color: var(--pencil);
+    text-align: center;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+}
+
+.float-egg.is-broken .float-egg-card {
+    display: block;
+}
+
+.float-egg-card b {
+    font-size: 1.4rem;
+    color: var(--highlighter);
+}
+
+.float-egg-number {
+    margin: 8px 0;
+    font-family: Consolas, monospace;
+    font-size: 1.2rem;
+    color: var(--red-text);
+}
+
+.float-egg-card p {
+    margin: 0 0 12px;
+    color: var(--pencil-muted);
+}
+
+.float-egg-card button {
+    padding: 4px 16px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--visited-mark);
+    color: var(--on-highlighter);
+    font-weight: bold;
+    cursor: pointer;
+}
+
 .click-burst {
     position: fixed;
     inset: 0;

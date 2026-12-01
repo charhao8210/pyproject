@@ -1098,6 +1098,7 @@ async function runCode() {
         }
 
         state.result = payload;
+        state.floatEggShown = false;
         // RE and TLE buzz like a compile error (the user's choice).
         if (state.sound) window.DebuggerEffects.compileSound(payload.status === "completed");
         // Checks are not kept between runs (the user's choice).
@@ -1229,6 +1230,12 @@ function goToStep(index) {
     // Reaching the last step plays how the program ended; other steps are silent (the user's choice).
     if (state.sound && state.currentStep === state.result.steps.length - 1) {
         window.DebuggerEffects.resultSound(state.result.status);
+    }
+    // Easter egg, once per Run, from the step whose line prints 0.1 + 0.2's float (the user's choice).
+    const printed = state.result.steps.findIndex((step) => step.stdout?.includes("0.30000000000000004"));
+    if (!state.floatEggShown && printed >= 0 && state.currentStep >= printed) {
+        state.floatEggShown = true;
+        window.DebuggerEffects.floatCrash();
     }
 }
 

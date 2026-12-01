@@ -86,5 +86,64 @@ window.DebuggerEffects = (() => {
         [523, 659, 784].forEach((frequency, i) => tone(frequency, {at: i * 0.09, length: SOUND_SECONDS - i * 0.09, type: "triangle"}));
     }
 
-    return {burst, compileSound, resultSound};
+    // Easter egg for 0.30000000000000004 (mockup float-egg-mock.png, option A): the page shakes,
+    // cracks and its panels fall to the bottom; 「修好它」 plays the fall backwards.
+    function floatCrash() {
+        if (document.querySelector(".float-egg")) return;
+        const panels = [...document.querySelectorAll(".app-header, main .panel")];
+        const overlay = document.createElement("div");
+        overlay.className = "float-egg";
+        overlay.innerHTML = `<svg class="float-egg-cracks" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <polyline points="62,0 58,22 67,38 56,60 64,100"/><polyline points="58,22 40,28 22,24 0,30"/><polyline points="56,60 78,66 100,62"/></svg>
+            <div class="float-egg-card" role="alertdialog" aria-labelledby="float-egg-title">
+                <b id="float-egg-title">0.1 + 0.2 ≠ 0.3</b>
+                <div class="float-egg-number">0.30000000000000004</div>
+                <p>浮點數只能存近似值，誤差把畫面弄壞了</p>
+                <button type="button">修好它</button>
+            </div>`;
+        const showCard = () => {
+            overlay.classList.add("is-broken");
+            overlay.querySelector("button").focus();
+        };
+        document.body.append(overlay);
+        document.documentElement.classList.add("float-egg-open");
+        const close = () => {
+            overlay.remove();
+            document.documentElement.classList.remove("float-egg-open");
+        };
+        if (reducedMotion.matches) {
+            showCard();
+            overlay.querySelector("button").addEventListener("click", close);
+            return;
+        }
+        document.querySelector(".output-panel")?.animate(
+            [{boxShadow: "0 0 0 2px var(--red), 0 0 16px var(--red)"}, {boxShadow: "none"}], {duration: 500, iterations: 2});
+        const shake = document.body.animate(
+            [0, -8, 8, -6, 6, 0].map((x) => ({transform: `translateX(${x}px)`})), {duration: 500});
+        let falls = [];
+        shake.onfinish = () => {
+            overlay.classList.add("is-cracked");
+            falls = panels.map((panel) => {
+                const box = panel.getBoundingClientRect();
+                const drop = Math.max(0, innerHeight - box.bottom) + 40 + Math.random() * 60;
+                const turn = (Math.random() - 0.5) * 30;
+                return panel.animate([{transform: "none"}, {transform: `translateY(${drop}px) rotate(${turn}deg)`}],
+                    {duration: 900 + Math.random() * 300, easing: "cubic-bezier(.55, 0, 1, .45)", fill: "forwards"});
+            });
+            Promise.all(falls.map((fall) => fall.finished)).then(showCard);
+        };
+        overlay.querySelector("button").addEventListener("click", () => {
+            overlay.classList.remove("is-broken", "is-cracked");
+            falls.forEach((fall) => {
+                fall.updatePlaybackRate(2);
+                fall.reverse();
+            });
+            Promise.all(falls.map((fall) => fall.finished)).then(() => {
+                falls.forEach((fall) => fall.cancel());
+                close();
+            });
+        });
+    }
+
+    return {burst, compileSound, resultSound, floatCrash};
 })();
