@@ -19,7 +19,7 @@ Code Visual Debugger 是一套在本機執行的 Python／C++17 程式視覺化�
 - **長條圖**：陣列與排序；負數畫在零線下方，`INF` 畫成虛線 `∞`。
 - **一格一格**：字串、字元陣列、長度不一的二維陣列。
 - **格子**：迷宮、字元地圖與二維表格，標出目前格、visited、frontier、牆壁與距離；一般表格附列／欄索引。
-- **圖**：節點可拖曳，樹由上往下排，邊上標權重，正在檢查的邊會亮起；有向／無向可手動切換。BFS／DFS 的 queue／stack 畫在圖或格子上方。
+- **圖**：節點可拖曳，樹由上往下排，正在檢查的邊會亮起；有向／無向可手動切換。BFS／DFS 的 queue／stack 畫在圖或格子左邊，也可以在標題列切換成上方。
 - **Stack**（直立，top 在上）、**Queue**（左邊出、右邊進）、**Linked List**（`值 | •` 方塊加箭頭，`head ↓ ∅` 代表 None／nullptr）。
 - **遞迴樹**。
 - View 選單可以換畫法或換要畫的變數，不用重新執行（標 `(runs again)` 的會重跑一次）。
@@ -98,13 +98,13 @@ python3 --version
 適合已經可以執行 `git --version` 的使用者。在 PowerShell 輸入：
 
 ```powershell
-git clone -b mvp https://github.com/charhao8210/pyproject.git
+git clone https://github.com/charhao8210/pyproject.git
 cd pyproject
 ```
 
 **方法 B：下載 ZIP**
 
-1. 開啟 [GitHub 專案頁面的 mvp 分支](https://github.com/charhao8210/pyproject/tree/mvp)（目前版本在 `mvp` 分支）。
+1. 開啟 [GitHub 專案頁面](https://github.com/charhao8210/pyproject)。
 2. 按綠色 **Code** 按鈕。
 3. 選擇 **Download ZIP**。
 4. 將 ZIP 解壓縮。
@@ -236,7 +236,7 @@ sudo apt install g++ gdb
 接著下載、安裝並啟動專案：
 
 ```bash
-git clone -b mvp https://github.com/charhao8210/pyproject.git
+git clone https://github.com/charhao8210/pyproject.git
 cd pyproject
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
@@ -251,7 +251,7 @@ python3 -m venv .venv
 Python 模式的安裝方式：
 
 ```bash
-git clone -b mvp https://github.com/charhao8210/pyproject.git
+git clone https://github.com/charhao8210/pyproject.git
 cd pyproject
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
@@ -373,7 +373,7 @@ python -m uvicorn app.main:app --reload --port 8765
 ## 已知限制
 
 - 給小測資用：一次最多顯示 5,000 步。Python 程式最多跑 50,000 步、3 秒（畫面會寫共跑了幾步、怎麼結束）；C++ 最多 30 秒，迴圈裡的每一行最多停 1,000 次，之後照常執行但不再停，畫面會標出是哪幾行。
-- Python 只能 import `sys`（`stdin`、`exit`、`setrecursionlimit`）、`collections`（`deque`、`defaultdict`、`Counter`）、`heapq`、`bisect`、`math`；不能用 `open`、`eval`、`exec`、async、執行緒、檔案 I/O、網路或第三方函式庫。
+- Python 只能 import `sys`（`stdin`、`exit`、`setrecursionlimit`）、`collections`（`deque`、`defaultdict`、`Counter`）、`functools`（`cmp_to_key`）、`heapq`、`bisect`、`math`；不能用 `open`、`eval`、`exec`、async、執行緒、檔案 I/O、網路或第三方函式庫。
 - C++ 依賴 GCC、GDB 與 libstdc++ 內部結構，不支援 MSVC STL 或 libc++。可解析 `vector`（含 `vector<bool>`）、`string`、原生陣列、`std::array`、`pair`、`queue`／`stack`／`deque`、`priority_queue`、`set`／`multiset`／`map`／`multimap`（元素是內建型別或 pair）；`unordered_*` 只顯示「contents not decoded」，三維陣列不會讀取。
 - 容器最多讀 50 項、巢狀 4 層，字串 1,000 字元，輸出 100,000 字元。
 - 選 Other 時演算法是從程式碼猜的，可能畫錯；圖的有向／無向也是猜的，可在圖上方的選單改。

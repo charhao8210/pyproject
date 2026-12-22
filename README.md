@@ -17,7 +17,7 @@ A local web app that automates tracing a program by hand on paper, built for tea
 - **Bars** for arrays and sorting; negative values hang below the zero line, `INF` is a dashed `∞`.
 - **Cells** for strings, char arrays, and ragged 2D lists.
 - **Grid** for mazes, character maps, and 2D tables, with the current cell, visited cells, frontier, walls, and distances; plain tables show row/column indexes.
-- **Graph** with draggable vertices, trees drawn root-down, and the edge being checked lit up; directed/undirected can be switched by hand. BFS/DFS draw their queue/stack above the graph or grid.
+- **Graph** with draggable vertices, trees drawn root-down, and the edge being checked lit up; directed/undirected can be switched by hand. BFS/DFS draw their queue/stack left of the graph or grid, or above it (switched in the panel's header).
 - **Stack** (top up), **Queue** (front left, back right), **Linked List** (`value | •` boxes with arrows; `head ↓ ∅` for None/nullptr).
 - **Recursion tree**.
 - The View picker switches the drawing or the drawn variable without re-running (entries marked `(runs again)` re-run once).
@@ -45,10 +45,8 @@ A local web app that automates tracing a program by hand on paper, built for tea
 
 ## Installation
 
-The current version is on the `mvp` branch.
-
 ```powershell
-git clone -b mvp https://github.com/charhao8210/pyproject.git
+git clone https://github.com/charhao8210/pyproject.git
 cd pyproject
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
