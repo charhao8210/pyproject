@@ -59,6 +59,20 @@ C++ 模式另外需要：
 
 ## 安裝教學
 
+### Windows 一鍵啟動（建議）
+
+1. 安裝 [Python 3.11 以上版本](https://www.python.org/downloads/)，安裝時勾選 **Add python.exe to PATH**。已經有的話跳過這步。
+2. 在 [GitHub 專案頁面](https://github.com/charhao8210/pyproject) 按綠色 **Code** 按鈕，選 **Download ZIP**，再把 ZIP **解壓縮**。
+3. 進入解壓縮後的資料夾，點兩下 **`start.bat`**。
+
+第一次會自動安裝套件（需要網路，約 1 分鐘），完成後瀏覽器會自動打開；之後再點只要幾秒。使用時不要關閉黑色視窗，要結束就把它關掉。
+
+- 出現「Windows 已保護您的電腦」：按 **其他資訊** → **仍要執行**。從網路下載的 `.bat` 都可能出現這個提示。
+- 出現 `Python 3.11 or newer was not found`：回到第 1 步安裝 Python，再點一次 `start.bat`。
+- 要用 C++ 模式，另外需要 `g++` 和 `gdb`，見下方「Windows：啟用 C++ 模式」。
+
+想自己輸入指令，或使用 Linux／macOS，請看下面的步驟。
+
 ### 第一步：先檢查目前環境
 
 Windows 請開啟 PowerShell；macOS 或 Linux 請開啟終端機。依序輸入：
@@ -88,7 +102,7 @@ python3 --version
 > [!IMPORTANT]
 > 只使用 Python 模式時，只要確認 Python 3.11 以上即可。`g++` 或 `gdb` 顯示「找不到指令」不會影響 Python 模式。
 
-### Windows：最簡單的安裝方式
+### Windows：用指令安裝
 
 #### 1. 下載專案
 
