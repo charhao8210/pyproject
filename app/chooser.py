@@ -154,8 +154,11 @@ def _python_shapes(source: str) -> dict[str, str]:
         key=lambda item: item[:2],
     )
     shapes: dict[str, str] = {}
+    texts: set[str] = set()  # names known to hold one string
     for _, _, name, value in assignments:
-        shape = _python_shape(value, node_classes)
+        shape = _python_shape(value, node_classes, texts)
+        if shape == "text" or (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "join"):
+            texts.add(name)
         if shape and name not in shapes:
             shapes[name] = shape
     # Parameters, loop variables and plain assignments: candidates for the current vertex.
@@ -170,7 +173,7 @@ def _python_shapes(source: str) -> dict[str, str]:
     return shapes
 
 
-def _python_shape(value: ast.expr, node_classes: set[str]) -> str | None:
+def _python_shape(value: ast.expr, node_classes: set[str], texts: set[str] = frozenset()) -> str | None:
     def is_rows(element: ast.expr) -> bool:
         return isinstance(element, (ast.List, ast.ListComp)) or (
             isinstance(element, ast.BinOp) and isinstance(element.left, ast.List)
@@ -179,6 +182,13 @@ def _python_shape(value: ast.expr, node_classes: set[str]) -> str | None:
     def is_text(element: ast.expr) -> bool:
         if isinstance(element, ast.Call) and isinstance(element.func, ast.Name) and element.func.id == "list" and element.args:
             element = element.args[0]  # `list(input())`: a row of characters
+        if isinstance(element, ast.Subscript) and isinstance(element.slice, ast.Slice):
+            # `chars[i * m:(i + 1) * m]` is a map's row; `s[i:i + 2]` is only a substring.
+            start = element.slice.lower
+            return (
+                isinstance(element.value, ast.Name) and element.value.id in texts
+                and start is not None and any(isinstance(node, ast.Mult) for node in ast.walk(start))
+            )
         return (isinstance(element, ast.Constant) and isinstance(element.value, str)) or (
             isinstance(element, ast.Call) and isinstance(element.func, ast.Name) and element.func.id == "input"
         )

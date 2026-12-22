@@ -6,7 +6,7 @@ import shutil
 import pytest
 from fastapi.testclient import TestClient
 
-from app.chooser import ranked_candidates, slot_candidates
+from app.chooser import character_maps, ranked_candidates, slot_candidates
 from app.main import app
 from app.runner import run_debugger
 
@@ -534,3 +534,12 @@ def test_a_pair_subscripting_two_tables_is_read_out_once() -> None:
     result = run_debugger(PY_ISLANDS, choice={"algorithm": "dfs", "variables": {"graph": "grid", "visited": "visited"}})
     readouts = [step["visualization"].get("coordinates") or [] for step in result["steps"]]
     assert any(readouts) and all(len(lines) == len(set(lines)) for lines in readouts)
+
+
+def test_rows_cut_out_of_one_string_are_a_map() -> None:
+    # The page's own example builds its maze this way. A substring or a row of numbers is no map.
+    maze = 'chars = "".join(data)\nvis = [[False] * m]\na = [chars[i * m:(i + 1) * m] for i in range(n)]\n'
+    assert slot_candidates(maze, "python")["graph"] == ["a", "vis"]
+    assert character_maps(maze, "python") == ["a"]
+    assert slot_candidates("s = input()\nparts = [s[i:i + 2] for i in range(3)]\n", "python")["graph"] == []
+    assert slot_candidates("nums = [1, 2]\nrows = [nums[i * m:(i + 1) * m] for i in range(n)]\n", "python")["graph"] == []
