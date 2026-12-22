@@ -46,6 +46,10 @@ A local web app that automates tracing a program by hand on paper, built for tea
 
 ## Installation
 
+**Windows, one click:** install Python 3.11 or newer (tick *Add python.exe to PATH*), download and extract the ZIP from GitHub, then double-click `start.bat`. The first run installs the packages (about a minute, needs the internet); the browser then opens by itself. Close the black window to stop. If Windows shows "Windows protected your PC", choose *More info* → *Run anyway*.
+
+Or by hand:
+
 ```powershell
 git clone https://github.com/charhao8210/pyproject.git
 cd pyproject
