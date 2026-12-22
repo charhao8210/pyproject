@@ -128,7 +128,7 @@ const ALGORITHM_CHOICES = [
         {id: "linked_list", label: "Linked List", hint: "節點與 next 箭頭", icon: "list"},
     ]},
     {group: "圖", items: [
-        {id: "bfs", label: "BFS", hint: "圖或迷宮 + 上方 queue", icon: "bfs"},
+        {id: "bfs", label: "BFS", hint: "圖或迷宮 + 左邊 queue", icon: "bfs"},
         {id: "dfs", label: "DFS", hint: "遞迴或 stack 走訪", icon: "dfs"},
     ]},
     {group: "其他", items: [
@@ -150,7 +150,7 @@ const CHOICE_SLOTS = {
     bfs: [
         {slot: "graph", question: "迷宮或圖存在哪？", hint: "畫成格子，或點和線"},
         {slot: "current", question: "現在走到哪個點？", hint: "這個點會塗黃", optional: true},
-        {slot: "queue", question: "queue 是哪個？", hint: "畫在上面，排隊中的格子加虛線框"},
+        {slot: "queue", question: "queue 是哪個？", hint: "畫在左邊，排隊中的格子加虛線框"},
         {slot: "visited", question: "哪個記錄走過了？", hint: "走過的格子打 ✓", optional: true},
         {slot: "distance", question: "哪個記錄距離？", hint: "距離寫在格子上或點旁邊", optional: true},
     ],
