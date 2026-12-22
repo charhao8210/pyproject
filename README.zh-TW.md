@@ -270,22 +270,6 @@ macOS 內建的 `g++` 通常實際上是 Clang，使用的是 libc++；本專案
 5. 按 `Run as …`（Python 約 1–3 秒，C++ 約 1–30 秒）。
 6. 用 `→`／`←` 或時間軸逐步查看；要改程式或換演算法就按 Edit code。
 
-## 執行測試
-
-已啟用虛擬環境時：
-
-```bash
-python -m pytest -q
-```
-
-Windows 未啟用虛擬環境時：
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-如果系統找不到 `g++` 或 `gdb`，需要 C++ 工具鏈的測試會自動跳過；Python 與前端相關測試仍會執行。
-
 ## API
 
 除網頁介面外，也可以直接呼叫：

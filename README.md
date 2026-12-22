@@ -68,14 +68,6 @@ Then open <http://127.0.0.1:8000>.
 4. Press `Run as …` (about 1–3 s for Python, 1–30 s for C++).
 5. Step with `→` / `←` or the timeline; press Edit code to change the program or the algorithm.
 
-## Test
-
-```powershell
-.venv\Scripts\python.exe -m pytest -q
-```
-
-C++ tests are skipped automatically when `g++` or `gdb` is not on `PATH`.
-
 ## API
 
 - `POST /api/candidates` lists, from the source alone, the variables each card's questions can take (`{"language": "cpp", "code": "..."}`).
