@@ -46,10 +46,11 @@
 
         <h2 id="layout">畫面區塊</h2>
         <dl class="help-terms">
-            <dt>Source code</dt><dd>程式碼。執行後黃色標出目前這一行；左側是行號。</dd>
-            <dt>Test data</dt><dd>stdin 輸入資料。</dd>
-            <dt>選擇卡片（Run 之前）</dt><dd>告訴 Debugger 這個程式在做什麼，它就照這個畫，不用自己猜。Array simulation、Sorting 畫一個陣列；Stack、Queue 畫一個容器；Linked List 畫 head 這類節點指標；BFS 畫圖或迷宮，左邊加一個 queue；DFS 畫圖或迷宮，左邊加一個 stack（用遞迴寫的選「遞迴，沒有 stack」）；Recursion 畫遞迴樹。選 Other 就讓程式自己猜，可能畫得不好。下拉選單寫「（找不到）」代表程式碼裡沒有適合的變數；選的變數在執行中一直沒有資料時，右邊會直接寫出來，不會改用別的畫法。</dd>
-            <dt>視覺化圖（上方右側）</dt><dd>照選擇卡片畫；選 Other 時依程式的樣子自動選畫法：長條圖、格子、圖（節點與邊）、Stack、Queue、Linked List、遞迴樹。BFS 時 Queue（DFS 時 Stack）預設畫成直的一欄放在圖或格子左邊，front／top 在最上面；標題列的 <b>上下 | 左右</b> 可以改成畫在上方（不會記住，重新整理後回到左右）。Linked List 會把有 <code>next</code> 欄位的物件畫成「值 | •」方塊，上方標出指到它的變數（head、cur），∅ 代表 None（C++ 是 <code>nullptr</code>）。C++ 要用有 <code>Node *next</code> 欄位的 struct，最多沿著 next 讀 50 個節點。用 <b>View</b> 選單可以暫時換畫法或指定要畫的變數，第一項就是你選的演算法（例如 BFS (g + q)）。</dd>
+            <dt>上方按鈕</dt><dd><b>音效</b>預設關閉；打開後，Run 有結果時和走到最後一步時會發出聲音，成功和出錯的聲音不同。<b>Light theme</b>／<b>Dark theme</b> 切換亮色和暗色。</dd>
+            <dt>Source code</dt><dd>程式碼。執行後黃色標出目前這一行；左側是行號。貼上另一種語言的程式時會自動切換語言，按提示上的「改回」可以換回來。</dd>
+            <dt>Test data</dt><dd>stdin 輸入資料。執行後不能修改，要改就先按 <b>Edit code</b>。</dd>
+            <dt>選擇卡片（Run 之前）</dt><dd>告訴 Debugger 這個程式在做什麼，它就照這個畫，不用自己猜。Array simulation、Sorting 畫一個陣列；Stack、Queue 畫一個容器；Linked List 畫 head 這類節點指標；BFS 畫圖或迷宮，左邊加一個 queue；DFS 畫圖或迷宮，左邊加一個 stack（用遞迴寫的沒有 stack，選「不用」）；Recursion 畫遞迴樹。BFS、DFS 畫圖時還會問「現在走到哪個點？」，選的變數指到的點會塗黃。選 Other 就讓程式自己猜，可能畫得不好。下拉選單寫「（這段程式沒有適合的變數）」時，可能是選錯卡片；選的變數在執行中一直沒有資料時，右邊會直接寫出來，不會改用別的畫法。</dd>
+            <dt>視覺化圖（上方右側）</dt><dd>照選擇卡片畫；選 Other 時依程式的樣子自動選畫法：長條圖、格子、圖（節點與邊）、Stack、Queue、Linked List、遞迴樹。BFS 時 Queue（DFS 時 Stack）預設畫成直的一欄放在圖或格子左邊，front／top 在最上面；標題列的 <b>上下 | 左右</b> 可以改成畫在上方（不會記住，重新整理後回到左右）。Linked List 會把有 <code>next</code> 欄位的物件畫成「值 | •」方塊，上方標出指到它的變數（head、cur），∅ 代表 None（C++ 是 <code>nullptr</code>）。C++ 要用有 <code>Node *next</code> 欄位的 struct，最多沿著 next 讀 50 個節點。用 <b>View</b> 選單可以暫時換畫法或指定要畫的變數，第一項就是你選的演算法（例如 BFS (g + q)）。標題列的 <b>+</b>、<b>-</b> 可以放大或縮小圖（不會記住）。</dd>
             <dt>變數 ▾（View 旁邊）</dt><dd>勾選要看的變數，它們會畫在圖的右邊：所有單一值放在同一張卡片，陣列和容器各一張，只寫數值。沒有勾選時右邊不會出現。已經畫在圖上的變數不會出現在清單裡。</dd>
             <dt>stdout</dt><dd>程式輸出。</dd>
             <dt>時間軸（最下方）</dt><dd>拖曳滑桿可以跳到任何一步。<b>|‹</b>、<b>›|</b> 跳到目前迴圈的前後。右邊的速度選單控制自動播放速度。</dd>
@@ -59,10 +60,10 @@
         <h2 id="errors">錯誤與限制</h2>
         <ul>
             <li><b>RE</b>：執行錯誤（除以零、陣列越界、assert 失敗……）。停在出錯的那一行，前面的步驟都看得到。</li>
-            <li><b>TLE</b>：超過時間（Python 3 秒、C++ 30 秒）或超過 5000 步就停下來，前面的步驟仍然保留。</li>
+            <li><b>TLE</b>：超過時間（Python 3 秒、C++ 30 秒）或步數上限（Python 50000 步、C++ 5000 步）就停下來，前面的步驟仍然保留。畫面最多顯示 5000 步；Python 程式超過時會繼續跑，最後一步會寫總共跑了幾步、怎麼結束。</li>
             <li>C++ 迴圈裡的每一行最多停 1000 次，之後那一行照常執行但不再停，所以長迴圈也能跑到程式結束；之後的步驟上方會寫出是哪幾行。</li>
             <li><b>編譯或語法錯誤</b>：錯誤的那一行會在程式碼裡標紅，訊息顯示在上方。</li>
-            <li>Python 只能 <code>import sys</code>，也不能用 <code>open</code>、<code>eval</code> 等函式。</li>
+            <li>Python 只能 import <code>sys</code>、<code>collections</code>（<code>deque</code>、<code>defaultdict</code>、<code>Counter</code>）、<code>functools</code>（<code>cmp_to_key</code>）、<code>heapq</code>、<code>bisect</code>、<code>math</code>，也不能用 <code>open</code>、<code>eval</code> 等函式。</li>
             <li>C++ 需要電腦上有 g++ 和 gdb；<code>unordered_map</code> 等容器只會顯示「contents not decoded」。</li>
             <li>很長的陣列只讀取前 50 項，圖上會寫「0–49 of 80 items」。</li>
             <li>每種畫法先準備前 6 個變數；View 的變數選單裡標「(runs again)」的，選了之後會用同一份程式和輸入重跑一次再顯示（約 1–10 秒）。</li>

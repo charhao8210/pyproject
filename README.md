@@ -9,18 +9,18 @@ A local web app that automates tracing a program by hand on paper, built for tea
 ### Before Run: pick the algorithm
 
 - Cards on the right tell the debugger what the program does: Array simulation, Sorting, Stack, Queue, Linked List, BFS, DFS, Recursion, or Other (let it guess; the drawing may be poor).
-- Each card asks plain questions about which variables to draw (BFS asks for the graph, queue, visited, and distance) and pre-fills them from the code. Change any pick, or choose 「不用」 (none) for optional ones.
+- Each card asks plain questions about which variables to draw (BFS asks for the graph, current vertex, queue, visited, and distance) and pre-fills them from the code. Change any pick, or choose 「不用」 (none) for optional ones.
 - Run is disabled until a card is picked; Edit code brings the cards back.
 
 ### Views
 
-- **Bars** for arrays and sorting; negative values hang below the zero line, `INF` is a dashed `∞`.
+- **Bars** for arrays and sorting; negative values hang below the zero line, `INF` is a dashed `∞`. While merge sort merges with code like `result.append(left[i])`, both halves and the merged list get a row each, and entries already merged are dimmed.
 - **Cells** for strings, char arrays, and ragged 2D lists.
 - **Grid** for mazes, character maps, and 2D tables, with the current cell, visited cells, frontier, walls, and distances; plain tables show row/column indexes.
 - **Graph** with draggable vertices, trees drawn root-down, and the edge being checked lit up; directed/undirected can be switched by hand. BFS/DFS draw their queue/stack left of the graph or grid, or above it (switched in the panel's header).
 - **Stack** (top up), **Queue** (front left, back right), **Linked List** (`value | •` boxes with arrows; `head ↓ ∅` for None/nullptr).
 - **Recursion tree**.
-- The View picker switches the drawing or the drawn variable without re-running (entries marked `(runs again)` re-run once).
+- The View picker switches the drawing or the drawn variable without re-running (entries marked `(runs again)` re-run once); `+` / `-` zoom the drawing.
 - Reading / Changed / New marks show entries the line reads, entries whose value changed, and entries just added. Hover any legend item or mark for its meaning; `/help` has the full guide and glossary (Traditional Chinese).
 
 ### Stepping
@@ -35,6 +35,7 @@ A local web app that automates tracing a program by hand on paper, built for tea
 
 - Syntax highlighting and line numbers; pasting code of the other language switches the language (with an undo, 改回).
 - Code and test data of both languages are saved in the browser and restored on reload.
+- Optional sounds (off by default) when Run answers and on the last step, different for success and errors.
 - Light/dark theme; every panel can be hidden and resized by dragging its divider.
 
 ## Requirements
