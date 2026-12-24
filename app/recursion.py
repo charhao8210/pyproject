@@ -81,6 +81,8 @@ def build_recursion_tree(
                 "start_step": index,
                 "end_step": None,
                 "return_value": None,
+                # The exception that ended the call instead (Python).
+                "exception": None,
             })
             entry_lines.setdefault(str(frame.get("function")), frame.get("line"))
             path.append(len(nodes) - 1)
@@ -89,6 +91,8 @@ def build_recursion_tree(
         returned = step.get("event") == "return"
         if returned and current is not None and "return_value" in step:
             nodes[current]["return_value"] = _format_value(step["return_value"], language)
+        elif returned and current is not None:
+            nodes[current]["exception"] = step.get("raised") or None
         per_step.append({
             "current": current,
             "uses": list(nodes[current]["params"]) if current is not None else [],

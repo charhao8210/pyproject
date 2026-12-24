@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -22,9 +23,11 @@ from .cpp_source import (
     classify_type,
     expand_aliases,
     fixed_array_type,
+    node_bodies,
     strip_code,
     template_arguments,
 )
+from .linked_list import FREED_NODE
 from .serializer import is_zero, trailing_fill
 
 
@@ -108,9 +111,25 @@ unsigned long long pvdbg_used_bytes(const unsigned char *data, unsigned long lon
     return size;
 }
 
+// What `delete node` runs (`_debuggable_source` declares it in every node struct). The memory is
+// kept and filled with the mark Windows leaves in freed memory: a pointer still holding the
+// address can be told apart, and no later node gets the same address.
+extern "C" __attribute__((used, noinline))
+void pvdbg_release(void *node, __SIZE_TYPE__ size) {
+    static int kept = 0;
+    // shortcut: past 100000 nodes the memory is really freed, and a pointer left on such a node
+    // reads garbage; raise it if a program that long is ever traced.
+    if (!node || ++kept > 100000) { ::operator delete(node); return; }
+    for (; size >= 4; size -= 4) std::memcpy((char *) node + size - 4, "\xee\xfe\xee\xfe", 4);
+}
+// `free(node)` does the same for a struct with a `next`; any other pointer goes to the library's.
+template <class T> auto free(T *node) -> decltype((void) node->next) { pvdbg_release(node, sizeof(T)); }
+
 // Called from GDB: how many linked list nodes from `node` can be read along `next` (at most
-// `limit`, stopping at null, at memory that is not readable, or back at the start). GDB
-// aborts a whole stop on one unreadable address, and an uninitialised `Node *p;` holds one.
+// `limit`, stopping at null, at memory that is not readable, at a freed node, which sets
+// `pvdbg_freed`, or back at the start). GDB aborts a whole stop on one unreadable address, and
+// an uninitialised `Node *p;` holds one.
+int pvdbg_freed = 0;
 #ifdef _WIN32
 // kernel32's VirtualQuery under another name, so a program including <windows.h> still compiles.
 extern "C" unsigned long long pvdbg_virtual_query(const void *, void *, unsigned long long) __asm__("VirtualQuery");
@@ -119,6 +138,7 @@ extern "C" __attribute__((used, noinline))
 int pvdbg_chain(const char *node, unsigned long long next_offset, unsigned long long size, int limit) {
     const char *start = node;
     int count = 0;
+    pvdbg_freed = 0;
     while (node && count < limit) {
 #ifdef _WIN32
         // MEMORY_BASIC_INFORMATION (x64): base, allocation base, protect, region size, state, protect.
@@ -130,6 +150,9 @@ int pvdbg_chain(const char *node, unsigned long long next_offset, unsigned long 
 #endif
         // shortcut: elsewhere nodes are not checked, so a garbage pointer ends the trace with a
         // debugger error; add an mincore/pipe check if the app runs off Windows.
+        unsigned long long marked = 0;
+        while (marked + 4 <= size && !std::memcmp(node + marked, "\xee\xfe\xee\xfe", 4)) marked += 4;
+        if (marked + 4 > size) { pvdbg_freed = 1; break; }
         ++count;
         node = *(const char *const *) (node + next_offset);
         if (node == start) break;
@@ -316,14 +339,23 @@ def run_cpp_debugger(
 
 
 def _debuggable_source(source: str) -> str:
-    """Drop optimisation requests that override `-O0`, keeping every line where it was.
+    """Drop optimisation requests that override `-O0`, and let `delete` of a linked list node
+    mark it as freed (`pvdbg_release`), keeping every line where it was.
 
     Contest code often starts with `#pragma GCC optimize("O3")`: the compiled program then
     keeps variables in registers (`mid` vanishes, `flag` reads garbage) and runs its lines out
     of order, so the trace stops making sense.
     """
     source = re.sub(r"^[ \t]*#[ \t]*pragma[ \t]+GCC[ \t]+optimize\b.*$", "", source, flags=re.MULTILINE)
-    return re.sub(r"__attribute__\s*\(\(\s*optimize\s*\([^()]*\)\s*\)\)", "", source)
+    source = re.sub(r"__attribute__\s*\(\(\s*optimize\s*\([^()]*\)\s*\)\)", "", source)
+    text = strip_code(source)
+    if re.search(r"\boperator\s+delete\b", text):
+        return source  # the program frees its nodes its own way
+    release = 'static void operator delete(void *, __SIZE_TYPE__) __asm__("pvdbg_release");'
+    for keyword, start in reversed(node_bodies(text)):
+        declaration = f"public: {release} private:" if keyword == "class" else release
+        source = f"{source[:start]} {declaration}{source[start:]}"
+    return source
 
 
 def _compile_source(
@@ -1283,11 +1315,12 @@ def _tree_commands(name: str, kind: str, types: list[str], limit: int) -> list[s
 
 
 def _list_commands(name: str, node_type: str) -> list[str]:
-    """Print `@list <count> <address>` and then `<address> {fields}` for each node `name` reaches
-    along `next`; `pvdbg_chain` counts only nodes that are safe to read."""
+    """Print `@list <count> <address> <type> <1 when the last one links to a freed node>` and then
+    `<address> {fields}` for each node `name` reaches along `next`; `pvdbg_chain` counts only
+    nodes that are safe to read."""
     return [
         f"set $pv_lc = pvdbg_chain((const char *) {name}, (unsigned long long) &(({node_type} *) 0)->next, sizeof({node_type}), {MAX_VALUE_ITEMS})",
-        f'printf "{LIST_MARKER} %d %llu {node_type}", $pv_lc, (unsigned long long) {name}',
+        f'printf "{LIST_MARKER} %d %llu {node_type} %d", $pv_lc, (unsigned long long) {name}, pvdbg_freed',
         f"set $pv_lp = {name}",
         "while $pv_lc > 0",
         'printf "\\n%llu ", (unsigned long long) $pv_lp',
@@ -1302,15 +1335,17 @@ def _serialize_list(value: str) -> dict[str, Any]:
     """Nodes printed by `_list_commands` as nested node dicts keyed by address, so one node seen
     from `head` and from `cur` is one object; a `next` back into the chain is a reference."""
     header, *lines = value.split("\n")
-    _, count_text, address_text, node_type = header.split()[:4]
+    _, count_text, address_text, node_type, *freed = header.split()
     count, address = int(count_text), int(address_text)
     if not count:
         if not address:
             return {"type": "none", "value": None}
-        return {"type": "object", "class_name": "C++ value", "value": hex(address)}
-    nodes = []
+        return dict(FREED_NODE) if freed == ["1"] else {"type": "object", "class_name": "C++ value", "value": hex(address)}
+    nodes: list[dict[str, Any]] = []
     for line in lines[:count]:
         node_address, _, fields = line.strip().partition(" ")
+        if any(node["object_id"] == int(node_address) for node in nodes):
+            break  # a cycle that misses the first node (3 → 2 → 1 → 2): the link back is a reference
         node = _serialize_cpp_value(fields, f"@{node_address}")
         if node.get("type") != "dict":
             break
@@ -1329,6 +1364,8 @@ def _serialize_list(value: str) -> dict[str, Any]:
                     link = following
                 elif target and int(target.group(0), 16) in addresses:
                     link = {"type": "reference", "object_id": int(target.group(0), 16)}
+                elif freed == ["1"]:
+                    link = dict(FREED_NODE)
                 else:
                     # Not read: past the node limit, or unreadable memory.
                     link = {"type": "object", "class_name": "C++ value", "value": link.get("value", "")}
@@ -1857,7 +1894,9 @@ def _serialize_cpp_value(value: str, identity: str) -> dict[str, Any]:
         return {"type": "int", "value": int(value)}
     if re.fullmatch(r"[-+]?(?:\d+\.\d*|\d*\.\d+)(?:[eE][-+]?\d+)?[fFlL]?", value):
         try:
-            return {"type": "float", "value": float(value.rstrip("fFlL"))}
+            number = float(value.rstrip("fFlL"))
+            # A long double can be past a double's range; JSON has no infinity.
+            return {"type": "float", "value": number if math.isfinite(number) else str(number)}
         except ValueError:
             pass
     character = re.fullmatch(r"-?\d+\s+'((?:\\.|[^'\\])*)'", value)
@@ -1949,7 +1988,8 @@ def _serialize_cpp_value(value: str, identity: str) -> dict[str, Any]:
             **({"length": length} if unread_zero else {"length": int(real_size.group(1))} if real_size else {}),
             **({"fill": fill} if fill else {}),
         }
-    string_match = re.search(r'"((?:\\.|[^"\\])*)"(\.\.\.)?$', value)
+    # A clipped `vector<char>` ends `"...@60`, its real size.
+    string_match = re.search(r'"((?:\\.|[^"\\])*)"(\.\.\.(?:@\d+)?)?$', value)
     if string_match:
         return _string_value(string_match.group(1), bool(string_match.group(2)))
     return {
@@ -1980,21 +2020,22 @@ def _zero_tail(tail: str, items: list[dict[str, Any]]) -> tuple[int, dict[str, A
 
 
 def _serialize_deque(value: str, label: str, total: int, identity: str) -> dict[str, Any]:
-    parts: list[str] = []
+    items: list[dict[str, Any]] = []
     for chunk in value.splitlines()[1:]:
         chunk = chunk.strip()
         if chunk.startswith("{") and chunk.endswith("}"):
-            parts.extend(_split_cpp_items(chunk[1:-1]))
-    parts = parts[:MAX_VALUE_ITEMS]
+            for item in _split_cpp_items(chunk[1:-1]):
+                items.append(_serialize_cpp_value(item, f"{identity}[{len(items)}]"))
+        elif chunk.startswith('"') and chunk.endswith('"'):
+            # A buffer of characters prints as one C string: `"(["`.
+            items.extend({"type": "str", "value": character} for character in _decode_c_string(chunk[1:-1]))
+    items = items[:MAX_VALUE_ITEMS]
     return {
         "type": "list",
         "class_name": label,
         "object_id": zlib.crc32(identity.encode("utf-8")),
-        "items": [
-            _serialize_cpp_value(item, f"{identity}[{position}]")
-            for position, item in enumerate(parts)
-        ],
-        **({"truncated": True} if max(total, 0) > len(parts) else {}),
+        "items": items,
+        **({"truncated": True} if max(total, 0) > len(items) else {}),
     }
 
 

@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -74,15 +74,18 @@ def _with_language_hint(message: str, code: str, language: str) -> str:
 
 
 @app.post("/api/debug", response_model=DebugResponse)
-def debug_code(payload: DebugRequest) -> dict:
+def debug_code(payload: DebugRequest) -> JSONResponse:
     try:
-        return run_debugger(
+        result = run_debugger(
             payload.code,
             stdin_text=payload.stdin,
             language=payload.language,
             extra_views=payload.views,
             choice=payload.choice.model_dump() if payload.choice else None,
         )
+        # Not left to FastAPI: its serializer refuses values nested about 100 levels deep, which
+        # is a linked list of 32 nodes.
+        return JSONResponse(vars(DebugResponse(**result)))
     except SourceValidationError as error:
         raise HTTPException(
             status_code=422,

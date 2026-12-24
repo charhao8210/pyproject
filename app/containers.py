@@ -12,6 +12,8 @@ import re
 from typing import Any
 
 MAX_STACK_SHOWN = 10
+# An entry with at most this many values (`(row, column, distance)`) is written out.
+MAX_TUPLE_SHOWN = 5
 QUEUE_HEAD = 6
 QUEUE_TAIL = 2
 
@@ -48,8 +50,8 @@ def container_kinds(source: str, language: str) -> dict[str, str]:
 
 def entry_text(item: Any, language: str) -> str:
     """One entry as the views print it; a pair reads `(1, 2)` like the graph and grid queues."""
-    if isinstance(item, list) and len(item) == 2 and not any(isinstance(part, list) for part in item):
-        return f"({entry_text(item[0], language)}, {entry_text(item[1], language)})"
+    if isinstance(item, list) and 0 < len(item) <= MAX_TUPLE_SHOWN:
+        return f"({', '.join(entry_text(part, language) for part in item)})"
     if isinstance(item, bool):
         return ("True" if item else "False") if language == "python" else ("true" if item else "false")
     if item is None:
@@ -96,6 +98,8 @@ def reading_indexes(name: str, line_text: str, count: int) -> list[int]:
 
 
 def container_model(kind: str, name: str, value: Any, line_text: str, language: str) -> dict[str, Any]:
+    if isinstance(value, str):
+        value = list(value)  # `vector<char>` is read as one string
     if not isinstance(value, list):
         return {"renderer": kind, "ready": False}
     values = [entry_text(item, language) for item in value]

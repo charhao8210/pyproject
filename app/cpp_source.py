@@ -236,6 +236,12 @@ def _node_types(text: str, index: _TextIndex) -> tuple[frozenset[str], list[tupl
     return frozenset(names), bodies
 
 
+def node_bodies(text: str) -> list[tuple[str, int]]:
+    """`struct` or `class` and the offset right after its `{`, for every linked list node type."""
+    names, _ = _node_types(text, _TextIndex(text))
+    return [(match.group(0).split()[0], match.end()) for match in _STRUCT_HEAD.finditer(text) if match.group(1) in names]
+
+
 def _list_declarations(
     text: str,
     index: _TextIndex,

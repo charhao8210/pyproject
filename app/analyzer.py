@@ -164,6 +164,10 @@ def analyze_execution(
     if linked and profile.renderer in {"array", "execution"}:
         profile = AlgorithmProfile("linked_list", "Linked list", "linked_list", 0.9, (f"nodes linked by next from {linked}",), (linked,))
     chosen = choice if choice and choice.get("algorithm") in CHOICES and choice["algorithm"] != "other" else None
+    usage = variable_usage(source, language, steps, scopes)
+    # A linked list reads its pointers, `l.head` included, from the serialized step itself.
+    fields = [name for name in (chosen or {}).get("variables", {}).values() if "." in name and chosen["algorithm"] != "linked_list"]
+    renamed = _add_fields(fields, steps, scopes)
     plan = _choice_plan(chosen, scopes, catalog) if chosen else None
     if plan and chosen["algorithm"] == "sorting" and plan["renderer"] == "array":
         # Merge sort that returns new lists: the picked array never changes, the merge happens
@@ -175,7 +179,7 @@ def analyze_execution(
         profile = replace(profile, kind=chosen["algorithm"], name=plan["label"], renderer=plan["renderer"], confidence=1.0, evidence=())
     if profile.renderer == "linked_list" or any(view["renderer"] == "linked_list" for view in catalog):
         # Names that hold a node somewhere in the trace, and the picked one: null, they are `head → ∅`.
-        pointers = {name for step in steps for name in pointer_targets(step)[0]}
+        pointers = {name for step in steps for name in pointer_targets(step)}
         if plan and plan["renderer"] == "linked_list" and plan["name"]:
             pointers.add(plan["name"])
         profile = replace(profile, list_pointers=tuple(sorted(pointers)))
@@ -190,10 +194,12 @@ def analyze_execution(
     if plan and plan.get("merge") and recursion_tree:
         plan["call_labels"] = {node["id"]: node["label"] for node in recursion_tree["nodes"] if node["parent"] is not None}
 
-    usage = variable_usage(source, language, steps, scopes)
-    loops = loop_jumps(steps, loop_ranges(source, language))
+    ranges = loop_ranges(source, language)
+    loops = loop_jumps(steps, ranges)
     inputs = input_values(source, language, steps)
-    extents = {**_grid_extents(scopes)}
+    extents = _grid_extents(scopes)
+    for name, length in _shown_lengths(steps, scopes, source_lines, language, ranges).items():
+        extents[name] = (max(extents.get(name, (0, 0))[0], length), 0)
     picked_tables = tuple(name for name in ((plan or {}).get("visited"), (plan or {}).get("distance")) if name)
     profile = replace(profile, reached_rules=_reached_rules(scopes, picked_tables))
     visited_names = ("vis", "visited", "seen", (plan or {}).get("visited") or "")
@@ -211,6 +217,8 @@ def analyze_execution(
         step["loop"] = loops[index]
         step["inputs"] = inputs[index]
         line_text = _line_text(step, source_lines, language)
+        for inside, name in renamed[index].items():
+            line_text = line_text.replace(inside, name)
         if plan:
             recursion_state = recursion_steps[index] if recursion_steps else None
             automatic = _chosen_model(plan, profile, scope, step, recursion_state, language, extents, line_text)
@@ -220,7 +228,9 @@ def analyze_execution(
             # A function calling itself reads best as its recursion tree: every call with its
             # arguments (`fib(4)`, `fib(3)`) and returned value, not a chain of bare `fib()`.
             automatic = {"renderer": "recursion_tree", "ready": True, **recursion_steps[index]}
-        visualization = _carry(AUTO_VIEW, automatic, last_ready, step)
+        # At a C++ function's return its own containers are already destroyed: not out of scope.
+        ending = step.get("event") == "return" and not other_frame
+        visualization = _carry(AUTO_VIEW, automatic, last_ready, step, ending and previous.get(AUTO_VIEW))
         previous_scope = scopes[index - 1] if index else None
         _mark_writes(visualization, previous.get(AUTO_VIEW), scope, previous_scope, _moved_local(visualization, step, steps[index - 1], other_frame))
         _mark_line_reads(visualization, step, scope, source_lines, language)
@@ -244,7 +254,7 @@ def analyze_execution(
                 continue
             recursion_state = recursion_steps[index] if recursion_steps else None
             model = _view_model(view, profile, scope, step, recursion_state, language, extents, line_text, view_picks)
-            model = _carry(view["id"], model, last_ready, step)
+            model = _carry(view["id"], model, last_ready, step, ending and previous.get(view["id"]))
             _mark_writes(model, previous.get(view["id"]), scope, previous_scope, _moved_local(model, step, steps[index - 1], other_frame))
             _mark_line_reads(model, step, scope, source_lines, language)
             _mark_infinite(model, sentinels, spells_infinity)
@@ -299,6 +309,28 @@ def analyze_execution(
     if language == "cpp":
         result["method"] = "C++ source and runtime-state heuristics"
     return result
+
+
+def _add_fields(names: list[str], steps: list[dict[str, Any]], scopes: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Put `s.items` (a field picked before Run) in every scope that can see the object `s` holds,
+    whatever it is called there: in its own methods it is `self`. Returns, per step, what the
+    code calls the field there (`self.items`) → its picked name."""
+    renamed: list[dict[str, str]] = [{} for _ in steps]
+    for name in names:
+        owner, _, field = name.partition(".")
+        held = None  # the object id of what `s` was last seen holding
+        for step, scope, here in zip(steps, scopes, renamed):
+            objects = {
+                key: value.get("object_id")
+                for key, value in {**(step.get("globals") or {}), **(step.get("locals") or {})}.items()
+                if isinstance(value, dict) and isinstance(scope.get(key), _ObjectFields)
+            }
+            held = objects.get(owner, held)
+            for key, object_id in objects.items():
+                if object_id == held and field in scope[key]:
+                    scope[name] = scope[key][field]
+                    here[f"{key}.{field}"] = name
+    return renamed
 
 
 _SUBSCRIPTED = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*(?=\[((?:[^\[\]]|\[[^\[\]]*\])*)\](\s*\[)?)")
@@ -809,7 +841,7 @@ def _chosen_companion(plan: dict[str, Any], scope: dict[str, Any], line_text: st
     if not plan["companion"]:
         return None
     kind, name = plan["companion"]
-    if not isinstance(scope.get(name), list):
+    if not isinstance(scope.get(name), (list, str)):
         return None
     return container_model(kind, name, scope[name], line_text, language)
 
@@ -932,15 +964,18 @@ def _carry(
     visualization: dict[str, Any],
     last_ready: dict[str, dict[str, Any]],
     step: dict[str, Any],
+    ending: dict[str, Any] | bool | None = None,
 ) -> dict[str, Any]:
-    """Keep showing a view's last ready state while its data is out of scope."""
+    """Keep showing a view's last ready state while its data is out of scope. `ending` is the
+    view one step earlier when this step only leaves the same call: that state is the current one."""
     if visualization.get("ready"):
         last_ready[key] = visualization
         return visualization
     if key not in last_ready:
         return visualization
     carried = dict(last_ready[key])
-    carried["carried"] = True
+    if not ending or ending.get("carried"):
+        carried["carried"] = True
     # Carried state was drawn from an earlier scope, so it hides no current variables.
     carried["uses"] = []
     carried["written"] = []
@@ -1684,6 +1719,35 @@ def _grid_extents(scopes: list[dict[str, Any]]) -> dict[str, tuple[int, int]]:
     return extents
 
 
+def _shown_lengths(
+    steps: list[dict[str, Any]],
+    scopes: list[dict[str, Any]],
+    source_lines: list[str],
+    language: str,
+    loops: list[Any],
+) -> dict[str, int]:
+    """How much of each 1D list is the program's data even where it holds 0: all of a Python list
+    read whole, and up to the last entry some line writes (`cin >> a[i]`, i = n) otherwise."""
+    lengths: dict[str, int] = {}
+    one_line = {loop.first_line for loop in loops if loop.first_line == loop.last_line} if language == "cpp" else set()
+    lines = [step.get("line") for step in steps]
+    for index, (step, scope) in enumerate(zip(steps, scopes)):
+        if language == "python":
+            for name, value in scope.items():
+                if isinstance(value, list) and len(value) < MAX_ITEMS:
+                    lengths[name] = max(lengths.get(name, 0), len(value))
+        # A one-line C++ loop also stops before it starts and once it has ended, where `i` may be
+        # past the last entry: only a stop between two others of the same line is in its body.
+        if lines[index] in one_line and lines[index - 1 : index + 2] != [lines[index]] * 3:
+            continue
+        for name, _, node, write, table in _line_subscripts(_line_text(step, source_lines, language), language):
+            values, position = scope.get(name), _index_value(node, scope, language)
+            if write and not table and isinstance(values, list) and position is not None and 0 <= position < len(values):
+                if not isinstance(values[position], (list, str)):
+                    lengths[name] = max(lengths.get(name, 0), position + 1)
+    return lengths
+
+
 def _line_text(step: dict[str, Any], source_lines: list[str], language: str) -> str:
     line = step.get("line")
     text = source_lines[line - 1] if isinstance(line, int) and 1 <= line <= len(source_lines) else ""
@@ -1915,14 +1979,14 @@ def _logical_length(scope: dict[str, Any], values: list[Any], extent: int = 0) -
 
     Fixed-size C++ arrays (`dp[1000005]`, read up to the item limit) are cut to the part
     used anywhere in the trace (`extent`), so the view keeps one size, and at least to `n`.
-    Entries past `n` that hold data stay visible (`dp[n]`, 1-indexed `p[n]`).
+    Entries past `n` that hold data, or a 0 the program wrote, stay visible (`dp[n]`, 1-indexed `p[n]`).
     """
     count = scope.get("n")
     has_count = _is_index(count) and 0 < count <= len(values)
     capped = len(values) >= MAX_ITEMS and extent > 0
     if not has_count and not capped:
         return len(values)
-    floor = max(count if has_count else 0, extent if capped else 0)
+    floor = max(count if has_count else 0, extent)
     used = len(values)
     while used > floor and not values[used - 1]:
         used -= 1

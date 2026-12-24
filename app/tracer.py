@@ -3,6 +3,7 @@ from __future__ import annotations
 import bisect as _bisect
 import builtins
 import collections as _collections
+import dis
 import functools as _functools
 import heapq as _heapq
 import io
@@ -187,6 +188,8 @@ class ExecutionTracer:
         self.steps: list[dict[str, Any]] = []
         self.stopped = False
         self.on_step = on_step
+        # The type of the last exception raised, for the calls it goes on to end.
+        self.raised = ""
 
     def trace(self, frame: FrameType, event: str, arg: Any) -> Callable[..., Any] | None:
         if frame.f_code.co_filename != USER_FILENAME:
@@ -196,8 +199,10 @@ class ExecutionTracer:
 
         if event == "call" and frame.f_code.co_name == "<module>":
             return self.trace
-        if event == "exception" and issubclass(arg[0], SystemExit):
-            return self.trace
+        if event == "exception":
+            self.raised = "" if issubclass(arg[0], SystemExit) else arg[0].__name__
+            if not self.raised:
+                return self.trace
 
         if len(self.steps) + self.skipped >= self.max_steps - 1:
             if len(self.steps) < self.max_recorded:
@@ -254,7 +259,9 @@ class ExecutionTracer:
             **self._stack(frame),
             "stdout": self.output.getvalue(),
         }
-        if event == "return":
+        if event == "return" and _ended_by_exception(frame, arg):
+            snapshot["raised"] = self.raised
+        elif event == "return":
             snapshot["return_value"] = serialize_value(
                 arg, context=SerializationContext()
             )
@@ -310,6 +317,14 @@ class ExecutionTracer:
         self.steps.append(snapshot)
         if self.on_step is not None:
             self.on_step(snapshot)
+
+
+def _ended_by_exception(frame: FrameType, returned: Any) -> bool:
+    """Python reports a frame an exception ends as returning None too; only a frame that really
+    returns (or yields: 3.13 stops at the RESUME after it) stopped on such an instruction."""
+    if returned is not None:
+        return False
+    return not dis.opname[frame.f_code.co_code[frame.f_lasti]].startswith(("RETURN", "YIELD", "RESUME"))
 
 
 def _exception_info(exception_type: type[BaseException], value: BaseException) -> dict[str, str]:
