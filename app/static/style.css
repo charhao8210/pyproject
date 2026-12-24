@@ -1628,8 +1628,7 @@ h2 {
     border-bottom: 0;
 }
 
-.array-column.active .array-bar,
-.array-column.mid .array-bar {
+.array-column.reading .array-bar {
     border-color: var(--pencil);
     background: var(--highlighter);
 }
@@ -1770,15 +1769,13 @@ h2 {
     font-weight: 700;
 }
 
-.cells-item.active .cells-value,
-.cells-item.mid .cells-value {
+.cells-item.reading .cells-value {
     border-color: var(--pencil);
     color: var(--on-highlighter);
     background: var(--highlighter);
 }
 
-.cells-item.written.active .cells-value,
-.cells-item.written.mid .cells-value {
+.cells-item.written.reading .cells-value {
     border-color: var(--write);
 }
 

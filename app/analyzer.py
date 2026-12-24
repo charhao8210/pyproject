@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Any, Callable, Iterable
 
 from .chooser import CHOICES, neighbour_loops as _neighbour_loops
@@ -300,7 +301,71 @@ def analyze_execution(
     return result
 
 
-_VERTEX_READ = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*|\d+)\s*\](?!\s*\[)")
+_SUBSCRIPTED = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*(?=\[((?:[^\[\]]|\[[^\[\]]*\])*)\](\s*\[)?)")
+
+
+@lru_cache(maxsize=2048)
+def _line_subscripts(text: str, language: str) -> tuple[tuple[str, str, ast.expr | None, str, bool], ...]:
+    """Every `a[...]` on a line: name, index text, parsed index, how the line writes it (`""`
+    only reads it, `"="` only writes it, `"+="` does both), and whether another `[` follows."""
+    writes = {
+        match.start(): "=" if re.search(r"\]\s*=$", match.group(0)) else "+="
+        for match in _SUBSCRIPT_WRITE.finditer(text)
+    }
+    found = []
+    # shortcut: in `a[i], a[j] = 0, 1` only a[j] counts as written; use the AST if that shows up.
+    for match in _SUBSCRIPTED.finditer(text):
+        name, index, table = match.groups()
+        write = writes.get(match.start(), "")
+        if language == "cpp":
+            before = text[: match.start()].rstrip()
+            if (before.endswith(">>") and "cin" in text) or (before.endswith("&") and "scanf" in text):
+                write = "="
+            elif before.endswith(("++", "--")):
+                write = "+="
+        # `a[i++]` works on a[i]; `a[++i]` does not, so it is left out.
+        expression = re.sub(r"(\w)\s*(?:\+\+|--)", r"\1", index) if language == "cpp" else index
+        try:
+            node = None if "++" in expression or "--" in expression else ast.parse(expression.strip(), mode="eval").body
+        except (SyntaxError, ValueError):
+            node = None
+        found.append((name, index.strip(), node, write, bool(table)))
+    return tuple(found)
+
+
+def _index_value(node: ast.expr | None, scope: dict[str, Any], language: str) -> int | None:
+    """The integer an index expression has in this scope (`j + 1`, `n - 1 - i`, `b[i]`), or None."""
+    if isinstance(node, ast.Constant):
+        return node.value if _is_index(node.value) else None
+    if isinstance(node, ast.Name):
+        value = scope.get(node.id)
+        return value if _is_index(value) else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        value = _index_value(node.operand, scope, language)
+        return None if value is None else -value
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        values, index = scope.get(node.value.id), _index_value(node.slice, scope, language)
+        if isinstance(values, list) and index is not None and 0 <= index < len(values) and _is_index(values[index]):
+            return values[index]
+        return None
+    if not isinstance(node, ast.BinOp):
+        return None
+    left, right = _index_value(node.left, scope, language), _index_value(node.right, scope, language)
+    if left is None or right is None:
+        return None
+    if isinstance(node.op, ast.Add):
+        return left + right
+    if isinstance(node.op, ast.Sub):
+        return left - right
+    if isinstance(node.op, ast.Mult):
+        return left * right
+    if isinstance(node.op, ast.RShift) and 0 <= right < 64:
+        return left >> right
+    if isinstance(node.op, ast.FloorDiv) or (isinstance(node.op, ast.Div) and language == "cpp"):
+        return left // right if right else None
+    if isinstance(node.op, ast.Mod):
+        return left % right if right else None
+    return None
 
 
 def _mark_line_reads(
@@ -310,23 +375,41 @@ def _mark_line_reads(
     source_lines: list[str],
     language: str,
 ) -> None:
-    """Per-vertex entries the step's line reads (`if (dis[n] == 0)`): the vertex is marked
-    Reading and the entry printed with its value, `dis[n] = 3`."""
-    if model.get("renderer") != "graph" or not model.get("ready"):
+    """Entries the step's line reads. A graph marks the vertex and prints the entry with its
+    value (`if (dis[n] == 0)` → `dis[n] = 3`); an array view gets their positions
+    (`if a[j] > a[j + 1]` → j and j + 1), whatever the index variables are called."""
+    renderer = model.get("renderer")
+    if renderer == "merge":
+        for row in model.get("rows", []):
+            _mark_line_reads(row, step, scope, source_lines, language)
         return
-    line = step.get("line")
-    text = source_lines[line - 1] if isinstance(line, int) and 1 <= line <= len(source_lines) else ""
-    if language == "cpp":
-        text = re.sub(r"//.*$", "", text)
-    else:
-        text = text.split("#", 1)[0]
+    if renderer not in {"graph", "array", "cells"} or not model.get("ready"):
+        return
+    subscripts = _line_subscripts(_line_text(step, source_lines, language), language)
+    if renderer != "graph":
+        values = scope.get(model.get("name"))
+        reading = set()
+        for name, _, node, write, _ in subscripts:
+            if model.get("carried") or name != model.get("name") or write == "=" or not isinstance(values, (list, str)):
+                continue
+            index = _index_value(node, scope, language)
+            if index is not None and index < 0 and language == "python" and isinstance(node, ast.UnaryOp):
+                # Only a literal `a[-1]` counts from the end: in `while j >= 0 and a[j] > key`
+                # j = -1 means the entry is not read at all.
+                index += getattr(values, "total", None) or len(values)
+            if index is not None and 0 <= index < len(model.get("values") or []):
+                reading.add(index)
+        model["reading"] = sorted(reading)
+        return
     nodes = set(model.get("nodes") or [])
     reading = []
-    for match in _VERTEX_READ.finditer(text):
-        name, index_text = match.groups()
-        values = scope.get(name)
-        index = int(index_text) if index_text.isdigit() else scope.get(index_text)
-        if not isinstance(values, list) or not _is_index(index) or not 0 <= index < len(values):
+    for name, index_text, node, write, table in subscripts:
+        # `vis[v] = True` does not read vis[v]: its old value next to the picture of the new one
+        # (v already ticked) said the opposite.
+        if table or write or not isinstance(node, (ast.Name, ast.Constant)):
+            continue
+        values, index = scope.get(name), _index_value(node, scope, language)
+        if not isinstance(values, list) or index is None or not 0 <= index < len(values):
             continue
         value = values[index]
         if str(index) not in nodes or not _is_single_value(value):
@@ -413,6 +496,11 @@ def _after_line(
     if mine.get("renderer") == "grid" and mine.get("ready") and (half_moved or not moved & set(mine.get("uses", ()))):
         # `a[rr][cc] += num` works on the cell rr, cc hold now, not the one after C++'s `cc++`.
         shown["active"], shown["coordinates"] = mine.get("active", []), mine.get("coordinates", [])
+    if mine.get("renderer") in {"array", "cells"}:
+        shown.update(_own_indexes(mine, after, moved))
+    if mine.get("renderer") == "merge" and mine.get("ready") and after.get("ready"):
+        own = {row["name"]: row for row in mine["rows"]}
+        shown["rows"] = [{**row, **_own_indexes(own.get(row["name"], {}), row, moved)} for row in after["rows"]]
     if mine.get("renderer") in {"graph", "stack", "queue", "linked_list"}:
         # What the line reads (`dis[n]`, `q.front()`) is read before it runs, so it is this step's.
         shown["reading"] = mine.get("reading", [])
@@ -425,6 +513,24 @@ def _after_line(
     if uses:
         shown["uses"] = list(dict.fromkeys(uses))
     return shown
+
+
+def _own_indexes(mine: dict[str, Any], after: dict[str, Any], moved: set[str]) -> dict[str, Any]:
+    """What an array view keeps from the step itself while it draws the values after its line:
+    the entries the line reads, and every index variable the line does not move (C++ runs `j++`
+    before the next stop, so `swap(a[j], a[j + 1])` put j one entry too far)."""
+    if not after.get("ready") or mine.get("name") != after.get("name"):
+        return {"reading": []}
+    size = len(after["values"])
+    kept: dict[str, Any] = {"reading": [index for index in mine.get("reading", []) if index < size]}
+    if not mine.get("carried") and not after.get("carried"):
+        for key in ("markers", "beyond"):
+            entries = [
+                *(entry for entry in mine.get(key, []) if entry["label"] not in moved),
+                *(entry for entry in after.get(key, []) if entry["label"] in moved),
+            ]
+            kept[key] = sorted((entry for entry in entries if key == "beyond" or entry["index"] < size), key=lambda entry: entry["label"])
+    return kept
 
 
 def _orient_graphs(steps: list[dict[str, Any]]) -> None:
@@ -1829,14 +1935,15 @@ def _annotate_indexes(
     profile: AlgorithmProfile,
     name: str,
 ) -> None:
-    """Add index markers (the entries being read) and `uses`."""
+    """Name the entries index variables point at (`markers`) and fill `uses`. Which entries the
+    line reads is `reading` (`_mark_line_reads`)."""
     length = len(visualization["values"])
     roles = [
-        ("mid", "mid"),
-        ("i", "active"),
+        ("mid", "compare"),
+        ("i", "compare"),
         ("j", "compare"),
         *((bound, "bound") for bound in LOWER_BOUND_NAMES + UPPER_BOUND_NAMES),
-        ("idx", "bound"),
+        ("idx", "compare"),
         ("k", "compare"),
     ]
     markers = []
@@ -1845,8 +1952,9 @@ def _annotate_indexes(
     indexes = {variable for _, variable in profile.subscripts}
     for variable, role in roles:
         label, index = _scope_lookup(scope, variable)
-        # A variable the code uses as an index of other containers only marks those.
-        if label in indexes and (name, label) not in profile.subscripts:
+        # Only the containers a variable indexes: bubble sort's `i` counts rounds, `a` is read at
+        # `a[j]`. A bound (`lo`, `hi`) that indexes nothing still marks the ends of a search.
+        if (name, label) not in profile.subscripts and (role != "bound" or label in indexes):
             continue
         if _is_index(index) and 0 <= index < length:
             markers.append({"index": index, "role": role, "label": label})

@@ -29,12 +29,19 @@ def build_recursion_tree(
     per_step: list[dict[str, Any]] = []
     truncated = False
     call_count = 0
+    returned = False
 
     for index, step in enumerate(steps):
         frames = step.get("stack") or []
         depth = int(step.get("depth", len(frames)))
-        if language == "cpp":
+        if language == "cpp" and step.get("event") == "return":
+            # A stop where a call returns never begins one (its callers' frames may be new to
+            # `stack` after a recursion deeper than it records).
+            keep = depth
+        elif language == "cpp":
             keep = _shared_depth(previous_frames, frames)
+            if returned:
+                keep = min(keep, len(previous_frames) - 1)
             if frames and _starts_new_call(step, previous_frames, frames, language, entry_lines):
                 keep = min(keep, len(frames) - 1)
         else:
@@ -75,8 +82,9 @@ def build_recursion_tree(
             path.append(len(nodes) - 1)
 
         current = path[-1] if path else None
-        if language != "cpp" and step.get("event") == "return" and current is not None and "return_value" in step:
-            nodes[current]["return_value"] = _format_value(step["return_value"])
+        returned = step.get("event") == "return"
+        if returned and current is not None and "return_value" in step:
+            nodes[current]["return_value"] = _format_value(step["return_value"], language)
         per_step.append({
             "current": current,
             "uses": list(nodes[current]["params"]) if current is not None else [],
@@ -162,14 +170,15 @@ def _call_label(
     return _clip(f"{function}({values})"), f"{function}({full})", [name for name, _ in pairs]
 
 
-def _format_value(value: Any) -> str:
+def _format_value(value: Any, language: str = "python") -> str:
     if not isinstance(value, dict):
         return "?"
     kind = value.get("type")
     if kind == "str":
         return repr(value.get("value", ""))
     if kind == "bool":
-        return "True" if value.get("value") else "False"
+        text = "True" if value.get("value") else "False"
+        return text.lower() if language == "cpp" else text
     if kind == "none":
         return "None"
     if kind in {"int", "float"}:
@@ -177,7 +186,7 @@ def _format_value(value: Any) -> str:
     if kind in {"list", "tuple", "set", "frozenset"}:
         # The values themselves (user's choice 2026-11-23: `merge_sort([5,2,4])`, not `list[3]`).
         items = value.get("items") or []
-        texts = [_format_value(item) for item in items[:MAX_LABEL_ITEMS]]
+        texts = [_format_value(item, language) for item in items[:MAX_LABEL_ITEMS]]
         if len(items) > MAX_LABEL_ITEMS or value.get("truncated"):
             texts.append("…")
         opening, closing = {"list": "[]", "tuple": "()"}.get(kind, "{}")

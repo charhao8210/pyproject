@@ -2392,6 +2392,7 @@ function renderArrayAlgorithm(view) {
         markers.get(marker.index).push(marker);
     });
     const written = new Set(view.written || []);
+    const reading = new Set(view.reading || []);
 
     const meta = indexedViewMeta(view, values.length);
     elements.algorithmView.append(meta);
@@ -2426,6 +2427,7 @@ function renderArrayAlgorithm(view) {
         column.dataset.index = String(index);
         const indexMarkers = markers.get(index) || [];
         indexMarkers.forEach((marker) => column.classList.add(marker.role));
+        if (reading.has(index)) column.classList.add("reading");
         if (written.has(index)) column.classList.add("written");
         if (added.has(index)) column.classList.add("added");
         if (done.has(index)) column.classList.add("done");
@@ -2539,7 +2541,7 @@ function indexedViewMeta(view, count) {
     details.className = "algorithm-meta-details";
     // The legend explains the Reading and Changed marks, so it only shows while this step has some.
     const legend = [];
-    if ((view.markers || []).some((marker) => marker.role === "active")) legend.push(["active", "Reading"]);
+    if (view.reading?.length) legend.push(["active", "Reading"]);
     if (view.written?.length) legend.push(["written", "Changed"]);
     if (view.added?.length) legend.push(["added", "New"]);
     if (view.done?.length) legend.push(["done", `已放進 ${view.done_into}`, "Merged"]);
@@ -2582,6 +2584,7 @@ function renderCellsAlgorithm(view) {
         item.dataset.index = String(index);
         const indexMarkers = markers.get(index) || [];
         indexMarkers.forEach((marker) => item.classList.add(marker.role));
+        if (view.reading?.includes(index)) item.classList.add("reading");
         if (written.has(index)) item.classList.add("written");
         if (added.has(index)) item.classList.add("added");
         const indexNode = document.createElement("span");
