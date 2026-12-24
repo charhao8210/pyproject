@@ -292,3 +292,78 @@ int main() {
     assert returns[-1]["function"] == "main" and result["steps"][-1] is returns[-1]
     # f(0) left before `late` was set, and its string is already destroyed.
     assert [sorted(step["locals"]) for step in returns[:3]] == [["n"], ["late", "n"], ["late", "n"]]
+
+
+DEEP_RECURSIONS = {
+    # Deeper than the 30 frames GDB lists, with a call in between and an array that moves the stack pointer.
+    "plain": ("""\
+int helper(int x) { return x + 1; }
+int f(int n) {
+    int room[n + 1];
+    room[n] = helper(n);
+    if (n == 0) return 0;
+    if (n < 3) return f(n - 1) + f(n - 1);
+    return 1 + f(n - 1);
+}
+int main() {
+    f(33);
+    f(1);
+}
+""", """\
+def helper(x):
+    return x + 1
+def f(n):
+    helper(n)
+    if n == 0:
+        return 0
+    if n < 3:
+        return f(n - 1) + f(n - 1)
+    return 1 + f(n - 1)
+f(33)
+f(1)
+"""),
+    # Four library frames between two calls: the list holds six of them. The first line of main
+    # stops on the lambda's closing `};`, where its calls return.
+    "std::function": ("""\
+#include <functional>
+using namespace std;
+int main() {
+    function<int(int)> f = [&](int n) {
+        if (n == 0) return 1;
+        if (n < 3) return f(n - 1) + f(n - 1);
+        return 1 + f(n - 1);
+    };
+    f(12);
+}
+""", """\
+def f(n):
+    if n == 0:
+        return 1
+    if n < 3:
+        return f(n - 1) + f(n - 1)
+    return 1 + f(n - 1)
+f(12)
+"""),
+}
+
+
+@requires_cpp
+@pytest.mark.parametrize("name", DEEP_RECURSIONS)
+def test_a_deep_cpp_recursion_draws_the_same_tree_as_python(name: str) -> None:
+    # The tree lost `main` past the listed frames and began again with a second root.
+    cpp, python = DEEP_RECURSIONS[name]
+    result = run_debugger(cpp, language="cpp")
+    ours = result["algorithm"]["recursion_tree"]["nodes"]
+    exact = run_debugger(python)["algorithm"]["recursion_tree"]["nodes"]
+
+    def calls(nodes: list[dict]) -> list[tuple]:
+        # C++ shows no result for `helper`, which never calls itself.
+        return [(node["function"], node["parent"], node["return_value"] if node["function"] == "f" else None) for node in nodes[1:]]
+
+    assert calls(ours) == calls(exact)
+    steps = result["steps"]
+    assert (steps[-1]["function"], steps[-1]["depth"]) == ("main", 1)
+    # The call chain counts the calls GDB did not list, between `main` and the listed ones.
+    chains = [step["views"]["call_tree"] for step in steps[:-1]]
+    assert [len(chain["frames"]) + chain["hidden"] for chain in chains] == [step["depth"] for step in steps[1:]]
+    assert {chain["frames"][0]["function"] for chain in chains} == {"main"} and any(chain["hidden"] for chain in chains)

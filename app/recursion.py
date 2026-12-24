@@ -24,7 +24,8 @@ def build_recursion_tree(
     """
     nodes: list[dict[str, Any]] = []
     path: list[int | None] = []
-    previous_frames: list[dict[str, Any]] = []
+    # C++: the frame last listed at each level of the stack, outermost first.
+    known: list[dict[str, Any]] = []
     entry_lines: dict[str, int] = {}
     per_step: list[dict[str, Any]] = []
     truncated = False
@@ -34,16 +35,19 @@ def build_recursion_tree(
     for index, step in enumerate(steps):
         frames = step.get("stack") or []
         depth = int(step.get("depth", len(frames)))
-        if language == "cpp" and step.get("event") == "return":
-            # A stop where a call returns never begins one (its callers' frames may be new to
-            # `stack` after a recursion deeper than it records).
-            keep = depth
-        elif language == "cpp":
-            keep = _shared_depth(previous_frames, frames)
+        if language == "cpp":
+            # `stack` lists the outermost frame and the innermost ones, like Python's.
+            hidden = max(depth - len(frames), 0)
+            listed = {level + hidden if level else 0: frame for level, frame in enumerate(frames)}
+            keep = _shared_depth(known, listed, depth)
             if returned:
-                keep = min(keep, len(previous_frames) - 1)
-            if frames and _starts_new_call(step, previous_frames, frames, language, entry_lines):
-                keep = min(keep, len(frames) - 1)
+                keep = min(keep, len(known) - 1)
+            if known and len(known) == depth and _starts_new_call(known[-1], frames[-1], entry_lines):
+                keep = min(keep, depth - 1)
+            del known[depth:]
+            known.extend({} for _ in range(depth - len(known)))
+            for level, frame in listed.items():
+                known[level] = frame
         else:
             # Python steps carry the full depth and a `call` event for every call, which is
             # enough even when `stack` keeps only the innermost frames of a deep recursion.
@@ -89,7 +93,6 @@ def build_recursion_tree(
             "current": current,
             "uses": list(nodes[current]["params"]) if current is not None else [],
         })
-        previous_frames = frames
 
     return {"nodes": nodes, "truncated": truncated}, per_step
 
@@ -106,34 +109,31 @@ def _frame_at(frames: list[dict[str, Any]], depth: int, level: int) -> dict[str,
     return {"function": "…", "line": None}
 
 
-def _shared_depth(previous: list[dict[str, Any]], frames: list[dict[str, Any]]) -> int:
-    depth = 0
-    for before, now in zip(previous, frames):
+def _shared_depth(known: list[dict[str, Any]], listed: dict[int, dict[str, Any]], depth: int) -> int:
+    """How many calls of the previous C++ step's stack are still running, from the outermost.
+
+    A level the step does not list did not change: a call that begins has a stop of its own
+    first, where it is the innermost.
+    """
+    shared = min(len(known), depth)
+    for level, now in listed.items():
+        if level >= shared:
+            break
+        before = known[level]
+        if before.get("function") != now.get("function"):
+            return level
         # C++ callers carry their return address (`pc`): a frame made by another call site is
         # a new call (`fib(n - 1)` returned, `fib(n - 2)` began) even if it never left its first line.
-        caller_moved = depth > 0 and previous[depth - 1].get("pc") != frames[depth - 1].get("pc")
-        if before.get("function") != now.get("function") or caller_moved:
-            break
-        depth += 1
-    return depth
+        if level + 1 < shared and before.get("pc") != now.get("pc"):
+            return level + 1
+    return shared
 
 
-def _starts_new_call(
-    step: dict[str, Any],
-    previous: list[dict[str, Any]],
-    frames: list[dict[str, Any]],
-    language: str,
-    entry_lines: dict[str, int],
-) -> bool:
+def _starts_new_call(before: dict[str, Any], now: dict[str, Any], entry_lines: dict[str, int]) -> bool:
     """Detect a call that replaces a sibling at the same depth, e.g. `f(n - 1) + f(n - 2)`."""
-    if language != "cpp":
-        return step.get("event") == "call"
     # GDB traces only report lines, so a sibling call shows up as the same function at the same
     # depth jumping back to its first line with different arguments. A loop at the top of the
     # function also returns to that line, but keeps the same arguments.
-    if not previous or len(previous) != len(frames):
-        return False
-    before, now = previous[-1], frames[-1]
     return (
         before.get("function") == now.get("function")
         and before.get("args") != now.get("args")

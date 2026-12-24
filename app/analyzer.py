@@ -1492,7 +1492,7 @@ def _visualization_for(
 
 def _call_tree_visualization(step: dict[str, Any]) -> dict[str, Any]:
     frames = step.get("stack", [])
-    # Deep Python stacks keep only the outermost and innermost frames; `hidden` counts the rest.
+    # Deep stacks keep only the outermost and innermost frames; `hidden` counts the rest.
     return {
         "renderer": "call_tree",
         "ready": bool(frames),
