@@ -108,26 +108,36 @@ def ranked_candidates(source: str, language: str) -> tuple[dict[str, list[str]],
     for slot in SLOTS:
         fits = _FITS[slot]
         # A list used as a queue holds whatever it holds (`todo = [[0, 1]]`, cells of a maze).
-        names = [name for name, shape in shapes.items() if shape in fits or kinds.get(name) == slot]
+        names = [name for name, shape in shapes.items() if shape in fits or kinds.get(_field(name)) == slot]
         if slot == "current":  # a looped name indexes the graph, so it is an integer even when the declarations miss it
             names += [name for name in dict.fromkeys(looped) if name not in names]
             shapes = {**shapes, **{name: "int" for name in looped}}
 
         def rank(name: str, slot: str = slot, fits: tuple[str, ...] = fits) -> tuple[int, int, int]:
-            used_as = 0 if kinds.get(name) == slot or shapes[name] == slot or (slot == "current" and name in looped) else 1
+            used_as = 0 if kinds.get(_field(name)) == slot or shapes[name] == slot or (slot == "current" and name in looped) else 1
             if slot == "current" and name in looped:
                 if name in counters:
                     return (0, 1, 0)  # a candidate, after the other looped names
                 return (0, -len(looped) + looped.index(name), 0)  # the looped vertex first
             preferred = _PREFERRED[slot]
             shape = fits.index(shapes[name]) if shapes[name] in fits else 0
-            return (used_as, preferred.index(name) if name in preferred else len(preferred), shape)
+            return (used_as, preferred.index(_field(name)) if _field(name) in preferred else len(preferred), shape)
 
         result[slot] = sorted(names, key=rank)
         likely[slot] = [
-            name for name in result[slot] if (rank(name)[0] == 0 or name in _PREFERRED[slot]) and not (slot == "current" and name in counters)
+            name for name in result[slot] if (rank(name)[0] == 0 or _field(name) in _PREFERRED[slot]) and not (slot == "current" and name in counters)
         ]
     return result, likely
+
+
+def _field(name: str) -> str:
+    """`s.items` → `items`: a field is used and named like a variable."""
+    return name.rpartition(".")[2]
+
+
+def _is_own_field(target: ast.expr) -> bool:
+    """`self.x`, in a method of the class that has the field."""
+    return isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self"
 
 
 def _python_shapes(source: str) -> dict[str, str]:
@@ -137,7 +147,7 @@ def _python_shapes(source: str) -> dict[str, str]:
         for node in ast.walk(tree)
         if isinstance(node, ast.ClassDef)
         and any(
-            isinstance(target, ast.Attribute) and target.attr == "next"
+            _is_own_field(target) and target.attr == "next"  # `n.next = …` in a list class makes that no node
             for statement in ast.walk(node)
             if isinstance(statement, ast.Assign)
             for target in statement.targets
@@ -170,6 +180,26 @@ def _python_shapes(source: str) -> dict[str, str]:
     ]
     for _, _, name in sorted(numbers):
         shapes.setdefault(name, "int")
+    # A container or a node kept in an object: `self.items = []` and `s = Stack()` → `s.items`.
+    fields: dict[str, dict[str, str]] = {}
+    for owner in ast.walk(tree):
+        if not isinstance(owner, ast.ClassDef) or owner.name in node_classes:
+            continue
+        for node in ast.walk(owner):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+                continue
+            shape = _python_shape(node.value, node_classes, texts)
+            if isinstance(node.value, ast.Name):
+                shape = shapes.get(node.value.id)  # `self.head = n`
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if _is_own_field(target) and shape not in (None, "int"):
+                    fields.setdefault(owner.name, {}).setdefault(target.attr, shape)
+    # shortcut: only an object a variable is given directly; `a = [Stack()]` or an object inside
+    # another one is not offered, until a program needs it.
+    for _, _, name, value in assignments:
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            for field, shape in fields.get(value.func.id, {}).items():
+                shapes.setdefault(f"{name}.{field}", shape)
     return shapes
 
 

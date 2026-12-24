@@ -17,6 +17,8 @@ from .containers import QUEUE_HEAD, QUEUE_TAIL, entry_text
 
 LINK_FIELD = "next"
 VALUE_FIELDS = ("val", "value", "data", "key")
+# The value of a pointer to a node the program has deleted (`cpp_runner._serialize_list`).
+FREED_NODE = {"type": "object", "class_name": "freed node", "value": "已釋放"}
 
 
 def _index(value: Any, registry: dict[Any, dict[str, Any]]) -> None:
@@ -58,34 +60,62 @@ def _node_text(node: dict[str, Any], language: str) -> str:
     return "{…}" if value is not None else ""
 
 
-def pointer_targets(step: dict[str, Any]) -> tuple[dict[str, Any], dict[Any, dict[str, Any]]]:
-    """Variable name → the node it points at, in scope order, and every node by object id."""
+def _is_freed(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("class_name") == FREED_NODE["class_name"]
+
+
+def _names(serialized: dict[str, Any], registry: dict[Any, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Everything that can hold a pointer, by the name it is labelled with: the variables, and
+    the fields of an object that is no node itself (`l.head`). An object's fields are labelled
+    once; a second name of it (`self` in the methods of `l`) is returned as an alias → name."""
+    names: dict[str, Any] = {}
+    owners: dict[Any, str] = {}
+    aliases: dict[str, str] = {}
+    for name, value in serialized.items():
+        names[name] = value
+        held = registry.get(value.get("object_id")) if isinstance(value, dict) else None
+        if held is None or held.get("type") != "dict" or held.get("class_name") in (None, "dict") or _is_node(held):
+            continue
+        if held["object_id"] in owners:
+            aliases[name] = owners[held["object_id"]]
+            continue
+        owners[held["object_id"]] = name
+        names.update({f"{name}.{field}": item for field, item in _fields(held).items()})
+    return names, aliases
+
+
+def _pointers(step: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str], dict[Any, dict[str, Any]]]:
+    """`_names` of the step, and every node in it by object id."""
     serialized = {**(step.get("globals") or {}), **(step.get("locals") or {})}
     registry: dict[Any, dict[str, Any]] = {}
     for value in serialized.values():
         _index(value, registry)
     nodes = {object_id: value for object_id, value in registry.items() if _is_node(value)}
-    targets = {}
-    for name, value in serialized.items():
-        if isinstance(value, dict) and value.get("object_id") in nodes:
-            targets[name] = value["object_id"]
-    return targets, nodes
+    return *_names(serialized, registry), nodes
+
+
+def pointer_targets(step: dict[str, Any]) -> dict[str, Any]:
+    """Name (`head`, `l.head`) → the object id of the node it points at, in scope order."""
+    names, _, nodes = _pointers(step)
+    return {name: value["object_id"] for name, value in names.items() if isinstance(value, dict) and value.get("object_id") in nodes}
 
 
 def linked_list_model(
     step: dict[str, Any], line_text: str, language: str, pointer_names: Iterable[str] = ()
 ) -> dict[str, Any]:
     """`pointer_names` held a node somewhere in the trace: null now, they are drawn `head → ∅`
-    (`nulls`), so an emptied list is not mistaken for one out of scope and carried."""
-    targets, nodes = pointer_targets(step)
+    (`nulls`), so an emptied list is not mistaken for one out of scope and carried. `freed`
+    still point at a node the program deleted (C++)."""
+    names, aliases, nodes = _pointers(step)
+    targets = {name: value["object_id"] for name, value in names.items() if isinstance(value, dict) and value.get("object_id") in nodes}
     pointer_names = set(pointer_names)
-    scope = {**(step.get("globals") or {}), **(step.get("locals") or {})}
     nulls = [
         name
-        for name, value in scope.items()
+        for name, value in names.items()
         if name in pointer_names and isinstance(value, dict) and value.get("type") == "none"
     ]
-    if not targets and not nulls:
+    freed = [name for name, value in names.items() if _is_freed(value)]
+    if not targets and not nulls and not freed:
         return {"renderer": "linked_list", "ready": False}
     following: dict[Any, Any] = {}
     for object_id, node in nodes.items():
@@ -95,7 +125,7 @@ def linked_list_model(
         elif link.get("object_id") in nodes:
             following[object_id] = link["object_id"]
         else:
-            following[object_id] = "more"
+            following[object_id] = "freed" if _is_freed(link) else "more"
     pointed: dict[Any, list[str]] = {}
     for name, object_id in targets.items():
         pointed.setdefault(object_id, []).append(name)
@@ -123,8 +153,8 @@ def linked_list_model(
             current = following.get(current)
         if current is None:
             end: dict[str, Any] = {"kind": "none"}
-        elif current == "more":
-            end = {"kind": "more"}
+        elif current in ("more", "freed"):
+            end = {"kind": current}
         elif placed[current][0] == len(chains):
             end = {"kind": "cycle", "to": str(current)}
         else:
@@ -151,6 +181,9 @@ def linked_list_model(
             last = position
         rows.append({"items": items, "end": end})
 
+    for alias, name in aliases.items():
+        # In a method of `l`, `self.head.next` reads the node l.head points at.
+        line_text = re.sub(rf"(?<![\w.]){re.escape(alias)}\.", f"{name}.", line_text)
     reading = [
         str(object_id)
         for name, object_id in targets.items()
@@ -159,7 +192,7 @@ def linked_list_model(
     return {
         "renderer": "linked_list",
         "ready": True,
-        "name": next(iter([*targets, *nulls])),
+        "name": next(iter([*targets, *nulls, *freed])),
         "size": len(placed),
         # Some chain goes on past what was read, so `size` is a lower bound.
         "partial": any(end["kind"] == "more" for _, end, _ in chains),
@@ -168,5 +201,6 @@ def linked_list_model(
         "values": values,
         "reading": list(dict.fromkeys(reading)),
         "nulls": nulls,
-        "uses": [*targets, *nulls],
+        "freed": freed,
+        "uses": [*targets, *nulls, *freed],
     }

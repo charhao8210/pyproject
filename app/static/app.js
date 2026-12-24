@@ -493,6 +493,7 @@ function setLanguage(nextLanguage, code = null, fromDraft = elements.editor.valu
     renderEditorHighlight();
     resetTraceView();
     state.candidates = {};
+    state.candidatesCode = null;
     state.likely = {};
     state.maps = [];
     renderChooser();
@@ -637,6 +638,16 @@ function scheduleCandidates() {
     state.candidatesTimer = setTimeout(refreshCandidates, 400);
 }
 
+// The server's answer. A crash answers with plain text, which `response.json()` turned into
+// `Unexpected token 'I', "Internal S"... is not valid JSON`.
+async function readAnswer(response) {
+    try {
+        return await response.json();
+    } catch {
+        throw new Error(`伺服器發生錯誤（HTTP ${response.status}），這次沒有執行結果。原因會寫在執行伺服器的視窗裡。`);
+    }
+}
+
 async function refreshCandidates() {
     const code = elements.editor.value;
     const language = state.language;
@@ -650,6 +661,7 @@ async function refreshCandidates() {
         const payload = await response.json();
         if (code !== elements.editor.value || language !== state.language) return;
         state.candidates = payload.slots || {};
+        state.candidatesCode = code;
         state.likely = payload.likely || {};
         state.maps = payload.maps || [];
         renderChooserSlots();
@@ -757,7 +769,7 @@ async function loadView(viewId) {
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({...state.lastRun, views: [...state.extraViews, viewId]}),
         });
-        const payload = await response.json();
+        const payload = await readAnswer(response);
         if (!response.ok) throw new Error(apiErrorMessage(payload));
         state.extraViews = [...state.extraViews, viewId];
         state.result = payload;
@@ -1077,6 +1089,8 @@ async function runCode() {
     elements.languageSelect.disabled = true;
 
     try {
+        // Run pressed right after the code changed: the variables to draw may still be on their way.
+        if (state.candidatesCode !== code) await refreshCandidates();
         const run = {code, stdin, language: state.language, choice: state.choice};
         const response = await fetch("/api/debug", {
             method: "POST",
@@ -1085,7 +1099,7 @@ async function runCode() {
         });
         state.lastRun = run;
         state.extraViews = [];
-        const payload = await response.json();
+        const payload = await readAnswer(response);
         if (!response.ok) {
             // Syntax and compile errors cannot run, so point at the rejected lines in the editor.
             // The previous run's trace no longer matches this code, so clear it.
