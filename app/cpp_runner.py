@@ -64,8 +64,13 @@ LIST_MARKER = "@list"
 # Printed instead of a global that no line has touched since the previous stop.
 SAME_VALUE = "@same"
 MAX_VALUE_ITEMS = 50
-# The innermost frames read at a stop.
+# The innermost frames listed at a stop, library ones included (`_place_in_stack` counts the rest).
 MAX_STACK_FRAMES = 30
+# Prints the address of the call a stop is in: the same during the whole call, and lower for every
+# call it makes. GDB's own `$fp` follows the stack pointer on Windows, which `int a[n];` moves.
+FRAME_ADDRESS_COMMANDS = (
+    "if $_isvoid($rbp)", "output (long long) $fp", "else", "output (long long) $rbp", "end", "echo \\n",
+)
 MAX_TABLE_ROWS = 30
 MAX_TABLE_COLUMNS = 40
 UNREADABLE_VALUES = ("<optimized out>", "<unavailable>", "<error")
@@ -246,7 +251,7 @@ def run_cpp_debugger(
                 workdir,
                 creation_flags,
                 _loop_lines(source, discovery.break_lines),
-                {address: model.recursive[line] for address, line in discovery.returns.items()},
+                {address: (line, model.recursive[line]) for address, line in discovery.returns.items()},
             )
     except subprocess.TimeoutExpired as error:
         raise CppExecutionTimeoutError(
@@ -586,9 +591,11 @@ def _return_addresses(
             (int(address, 16), instruction)
             for address, instruction in re.findall(r"^\s*([0-9a-f]+):\s+(\S.*)$", function, re.MULTILINE)
         ]
-        # A lambda inside a recursive function has code of its own, without that closing line.
-        line = next((closing[address] for address, _ in code if address in closing), None)
-        if line is None:
+        # The function's own closing line is its last one: it can also have code on that of a
+        # lambda written in it, while the lambda's code never reaches the function's.
+        line = max((closing[address] for address, _ in code if address in closing), default=None)
+        symbol = re.search(r"<(?:_ZL?\d+)?(\w+)", function)
+        if line is None or (symbol and COMPILER_GENERATED_FUNCTION.match(symbol.group(1))):
             continue
         for position, (_, instruction) in enumerate(code):
             if not re.match(r"(?:repz |bnd )?retq?\b", instruction):
@@ -1007,7 +1014,7 @@ def _run_trace(
     workdir: Path,
     creation_flags: int,
     capped_lines: Iterable[int] = (),
-    returns: dict[int, str] | None = None,
+    returns: dict[int, tuple[int, str]] | None = None,
 ) -> tuple[str, str, bool]:
     capped_lines = set(capped_lines)
     returns = returns or {}
@@ -1032,6 +1039,43 @@ def _run_trace(
         *(f"set $pv_hits_{line} = 0" for line in sorted(capped_lines)),
         *plan.get(0, []),
     ]
+    count_step = [
+        "set $pv_steps = $pv_steps + 1",
+        f"if $pv_steps > {max_steps}",
+        f"echo {LIMIT_MARKER}\\n",
+        "kill",
+        "quit",
+        "end",
+    ]
+
+    def read_frame(key: int) -> list[str]:
+        """What every stop prints after its header (`plan[key]` reads the containers)."""
+        return [
+            f"echo {ARGS_MARKER}\\n",
+            "info args",
+            f"echo {LOCALS_MARKER}\\n",
+            "info locals",
+            *reread,
+            *plan.get(key, []),
+            f"echo {STACK_MARKER}\\n",
+            *FRAME_ADDRESS_COMMANDS,
+            f"backtrace {MAX_STACK_FRAMES}",
+            f"echo {END_MARKER}\\n",
+            "continue",
+        ]
+
+    leaving = {
+        address: [
+            *count_step,
+            f"echo {BEGIN_MARKER}\\n",
+            "frame",
+            f"echo {RETURN_MARKER}value\\n",
+            *_return_value_commands(return_type),
+            f"echo \\n{VECTOR_END_MARKER}\\n",
+            *read_frame(address),
+        ]
+        for address, (_, return_type) in returns.items()
+    }
     # Breakpoints are numbered in the order this script creates them.
     number = 0
     for line in break_lines:
@@ -1056,76 +1100,34 @@ def _run_trace(
                 f"echo {CAPPED_MARKER}\\n",
                 "end",
             ] if capped else []
-            commands.extend(
-                [
-                    f"break {location}",
-                    "commands",
-                    "silent",
-                    "set $pv_steps = $pv_steps + 1",
-                    f"if $pv_steps > {max_steps}",
-                    f"echo {LIMIT_MARKER}\\n",
-                    "kill",
-                    "quit",
-                    "end",
-                    *(
-                        [
-                            f"set $pv_rep_{line} = $pv_rep_{line} + 1",
-                            # Past the cap the rest of the loop runs without stopping, as before.
-                            f"if $pv_rep_{line} >= {MAX_REPEAT_STOPS}",
-                            f"disable {first_repeat}-{first_repeat + len(repeats) - 1}",
-                            "end",
-                        ]
-                        if repeat
-                        else []
-                    ),
-                    *([f"set $pv_hits_{line} = $pv_hits_{line} + 1"] if capped else []),
-                    f"echo {BEGIN_MARKER}\\n",
-                    *([f"echo {REPEAT_MARKER}\\n"] if repeat else []),
-                    *cap,
-                    "frame",
-                    f"echo {ARGS_MARKER}\\n",
-                    "info args",
-                    f"echo {LOCALS_MARKER}\\n",
-                    "info locals",
-                    *reread,
-                    *plan.get(line, []),
-                    f"echo {STACK_MARKER}\\n",
-                    f"backtrace {MAX_STACK_FRAMES}",
-                    f"echo {END_MARKER}\\n",
-                    "continue",
-                    "end",
-                ]
-            )
-    for address, return_type in returns.items():
-        commands.extend(
-            [
-                f"break *{address:#x}",
-                "commands",
-                "silent",
-                "set $pv_steps = $pv_steps + 1",
-                f"if $pv_steps > {max_steps}",
-                f"echo {LIMIT_MARKER}\\n",
-                "kill",
-                "quit",
-                "end",
+            stop = [
+                *count_step,
+                *(
+                    [
+                        f"set $pv_rep_{line} = $pv_rep_{line} + 1",
+                        # Past the cap the rest of the loop runs without stopping, as before.
+                        f"if $pv_rep_{line} >= {MAX_REPEAT_STOPS}",
+                        f"disable {first_repeat}-{first_repeat + len(repeats) - 1}",
+                        "end",
+                    ]
+                    if repeat
+                    else []
+                ),
+                *([f"set $pv_hits_{line} = $pv_hits_{line} + 1"] if capped else []),
                 f"echo {BEGIN_MARKER}\\n",
+                *([f"echo {REPEAT_MARKER}\\n"] if repeat else []),
+                *cap,
                 "frame",
-                f"echo {RETURN_MARKER}value\\n",
-                *_return_value_commands(return_type),
-                f"echo \\n{VECTOR_END_MARKER}\\n",
-                f"echo {ARGS_MARKER}\\n",
-                "info args",
-                f"echo {LOCALS_MARKER}\\n",
-                "info locals",
-                *reread,
-                *plan.get(address, []),
-                f"echo {STACK_MARKER}\\n",
-                f"backtrace {MAX_STACK_FRAMES}",
-                f"echo {END_MARKER}\\n",
-                "continue",
-                "end",
+                *read_frame(line),
             ]
-        )
+            for address, (closing_line, _) in returns.items():
+                if closing_line == line and not repeat:
+                    # This breakpoint can also sit where a call leaves (the `};` of a lambda),
+                    # and GDB runs the commands of only one breakpoint per stop: this one.
+                    stop = [f"if $pc == {address:#x}", *leaving[address], "else", *stop, "end"]
+            commands.extend([f"break {location}", "commands", "silent", *stop, "end"])
+    for address, stop in leaving.items():
+        commands.extend([f"break *{address:#x}", "commands", "silent", *stop, "end"])
     commands.append("run < input.txt")
     script_path = workdir / "trace.gdb"
     script_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
@@ -1550,6 +1552,10 @@ def _parse_trace(
     previous_end: int | None = None
     last_globals: dict[str, str] = {}
     parsed_values: dict[tuple[str, str], dict[str, Any]] = {}
+    # (address, depth) of every call on the stack, outermost first.
+    live: list[tuple[int, int]] = []
+    # The locals last shown at each depth.
+    shown_locals: dict[int, dict[str, Any]] = {}
 
     for match in matches:
         if previous_end is not None:
@@ -1557,13 +1563,16 @@ def _parse_trace(
         step = _parse_step_block(
             match.group(1), len(steps), captured_stdout, model, last_globals, parsed_values
         )
+        if step is not None:
+            _place_in_stack(step, live, steps[-1]["stack"] if steps else [])
         if step is not None and step.pop("repeat", False) and steps and _same_stop(steps[-1], step):
             # A one-line loop's jump to its condition, or its body right after the
             # condition held: nothing changed since the stop before.
             step = None
-        if step is not None and step["event"] == "return":
-            step = _leaving_step(step, steps)
         if step is not None:
+            if step["event"] == "return":
+                step["locals"] = _locals_when_leaving(step["locals"], shown_locals.get(step["depth"], {}))
+            shown_locals[step["depth"]] = step["locals"]
             steps.append(step)
         previous_end = match.end()
 
@@ -1581,26 +1590,50 @@ def _parse_trace(
     return steps, captured_stdout, incomplete_line
 
 
-def _leaving_step(step: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The stop where a call returns, with only the locals its last line could see.
+def _place_in_stack(step: dict[str, Any], live: list[tuple[int, int]], previous_stack: list[dict[str, Any]]) -> None:
+    """Set the step's `depth`, and add the outermost frame to a stack too deep to be listed whole.
+
+    A recursion deeper than `MAX_STACK_FRAMES` (six calls through a `std::function`, which puts
+    four library frames between two calls) hides `main` and how deep the stop is. The calls above
+    the listed ones had stops of their own, and the stack grows down: those still running are the
+    ones with a higher address.
+    """
+    address, whole = step.pop("frame_address"), step.pop("whole_stack")
+    frames = step["stack"]
+    depth = len(frames)
+    if address is not None:
+        while live and live[-1][0] < address:
+            live.pop()
+        if live and not whole:
+            # shortcut: a caller the trace never stopped in (all its lines switched off by
+            # `MAX_LOOP_LINE_STOPS`) is not counted; match the listed frames too if that shows up.
+            depth = max(depth, live[-1][1] + (live[-1][0] != address))
+        if live and live[-1][0] == address:
+            live.pop()
+        live.append((address, depth))
+    step["depth"] = depth
+    if depth > len(frames):
+        step["stack"] = [*previous_stack[:1], *frames]
+
+
+def _locals_when_leaving(values: dict[str, Any], last_shown: dict[str, Any]) -> dict[str, Any]:
+    """The locals of a call that is returning: only those its last line could see.
 
     An early `return` leaves later locals unset, and containers are already destroyed: GDB then
-    prints raw memory for both. Below the recorded frames the caller is unknown, so no step.
+    prints raw memory for both.
     """
-    depth = len(step["stack"])
-    if depth >= MAX_STACK_FRAMES:
-        return None
-    last = next((earlier["locals"] for earlier in reversed(steps) if len(earlier["stack"]) == depth), {})
-    step["locals"] = {
+    return {
         name: value
-        for name, value in step["locals"].items()
-        if name in last and last[name].get("type") == value.get("type")
+        for name, value in values.items()
+        if name in last_shown and last_shown[name].get("type") == value.get("type")
     }
-    return step
 
 
 def _same_stop(earlier: dict[str, Any], later: dict[str, Any]) -> bool:
-    return all(earlier.get(key) == later.get(key) for key in ("function", "line", "locals", "globals", "stdout", "stack"))
+    return all(
+        earlier.get(key) == later.get(key)
+        for key in ("function", "line", "locals", "globals", "stdout", "stack", "depth")
+    )
 
 
 def _parse_step_block(
@@ -1700,6 +1733,7 @@ def _parse_step_block(
                 if declared:
                     scope[name] = {**value, "c_type": declared}
     returned = _parse_marked_values(header, RETURN_MARKER).get("value")
+    address = re.match(r"\s*(-?\d+)\s", stack_text)
     return {
         "step": index,
         "event": "return" if leaving else "line",
@@ -1710,6 +1744,8 @@ def _parse_step_block(
         "locals": serialized,
         "globals": globals_,
         "stack": _parse_stack(stack_text, model),
+        "frame_address": int(address.group(1)) if address else None,
+        "whole_stack": len(re.findall(r"^#\d", stack_text, re.MULTILINE)) < MAX_STACK_FRAMES,
         "stdout": stdout,
         **({"repeat": True} if repeat else {}),
         **({"capped": True} if capped else {}),
