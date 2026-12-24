@@ -13,9 +13,10 @@ from .tracer import DEFAULT_MAX_STEPS, MAX_RUN_STEPS
 from .validator import validate_source
 
 
-DEFAULT_TIMEOUT_SECONDS = 3.0
+# Mostly spent recording steps: 5,000 of them take about 2 s, twice that on a slower computer.
+DEFAULT_TIMEOUT_SECONDS = 10.0
 # GDB stops at every line (10-15 ms each), so a C++ trace needs far longer than the
-# program itself; 3 s would already cut off small CSES sample inputs.
+# program itself.
 CPP_TIMEOUT_SECONDS = 30.0
 
 
@@ -85,9 +86,8 @@ def run_debugger(
                 "max_steps": max_steps,
                 "max_recorded": min(max_steps, DEFAULT_MAX_STEPS),
                 "trace_file": trace_path.name,
-            },
-            ensure_ascii=False,
-        )
+            }
+        )  # Plain ASCII both ways: `-I` makes the worker read and write in the system's code page.
         try:
             completed = subprocess.run(
                 command,
@@ -95,6 +95,7 @@ def run_debugger(
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 timeout=timeout_seconds,
                 cwd=workdir,
                 creationflags=creation_flags,
@@ -114,13 +115,18 @@ def run_debugger(
             }
         else:
             if completed.returncode != 0:
-                detail = completed.stderr.strip() or "The debugger subprocess exited unexpectedly."
-                raise WorkerExecutionError(detail)
+                detail = completed.stderr.strip()
+                print(detail, file=sys.stderr)
+                raise WorkerExecutionError(
+                    f"Debugger 內部錯誤，這次沒有執行結果（{detail.rpartition(chr(10))[2] or completed.returncode}）。"
+                    "完整訊息在執行伺服器的視窗裡。"
+                )
 
             try:
-                result = json.loads(completed.stdout)
+                ending = json.loads(completed.stdout)
             except json.JSONDecodeError as error:
                 raise WorkerExecutionError("The debugger subprocess returned invalid JSON.") from error
+            result = {"source": source, "stdin": stdin_text, "steps": _read_checkpoint_steps(trace_path), **ending}
 
     result["language"] = "python"
     _mark_exception_origin(result["steps"])

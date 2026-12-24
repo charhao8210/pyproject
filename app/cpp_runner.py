@@ -1064,6 +1064,9 @@ def _run_trace(
         f"set print elements {MAX_VALUE_ITEMS}",
         "set print repeats unlimited",
         "set print null-stop on",
+        # Text that is not ASCII comes as octal bytes, which `_decode_c_string` reads as UTF-8;
+        # in the system's code page GDB dropped characters.
+        "set charset ASCII",
         "set width 0",
         "set $pv_steps = 0",
         "set $pv_capped = 0",

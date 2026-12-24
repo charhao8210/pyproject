@@ -60,7 +60,7 @@
         <h2 id="errors">錯誤與限制</h2>
         <ul>
             <li><b>RE</b>：執行錯誤（除以零、陣列越界、assert 失敗……）。停在出錯的那一行，前面的步驟都看得到。</li>
-            <li><b>TLE</b>：超過時間（Python 3 秒、C++ 30 秒）或步數上限（Python 50000 步、C++ 5000 步）就停下來，前面的步驟仍然保留。畫面最多顯示 5000 步；Python 程式超過時會繼續跑，最後一步會寫總共跑了幾步、怎麼結束。</li>
+            <li><b>TLE</b>：超過時間（Python 10 秒、C++ 30 秒，包含記錄每一步的時間）或步數上限（Python 50000 步、C++ 5000 步）就停下來，前面的步驟仍然保留。畫面最多顯示 5000 步；Python 程式超過時會繼續跑，最後一步會寫總共跑了幾步、怎麼結束。</li>
             <li>C++ 迴圈裡的每一行最多停 1000 次，之後那一行照常執行但不再停，所以長迴圈也能跑到程式結束；之後的步驟上方會寫出是哪幾行。</li>
             <li><b>編譯或語法錯誤</b>：錯誤的那一行會在程式碼裡標紅，訊息顯示在上方。</li>
             <li>Python 只能 import <code>sys</code>、<code>collections</code>（<code>deque</code>、<code>defaultdict</code>、<code>Counter</code>）、<code>functools</code>（<code>cmp_to_key</code>）、<code>heapq</code>、<code>bisect</code>、<code>math</code>，也不能用 <code>open</code>、<code>eval</code> 等函式。</li>

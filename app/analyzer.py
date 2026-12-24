@@ -235,6 +235,7 @@ def analyze_execution(
         _mark_writes(visualization, previous.get(AUTO_VIEW), scope, previous_scope, _moved_local(visualization, step, steps[index - 1], other_frame))
         _mark_line_reads(visualization, step, scope, source_lines, language)
         _mark_infinite(visualization, sentinels, spells_infinity)
+        _mark_sorting(visualization, step)
         if visualization.get("renderer") in {"graph", "grid"} and visualization.get("ready") and not visualization.get("carried"):
             # BFS: Auto draws the queue above the graph or grid (the user's layout).
             companion = (
@@ -258,6 +259,7 @@ def analyze_execution(
             _mark_writes(model, previous.get(view["id"]), scope, previous_scope, _moved_local(model, step, steps[index - 1], other_frame))
             _mark_line_reads(model, step, scope, source_lines, language)
             _mark_infinite(model, sentinels, spells_infinity)
+            _mark_sorting(model, step)
             previous[view["id"]] = model
             views[view["id"]] = model
         step["views"] = views
@@ -1016,6 +1018,13 @@ def _moved_local(model: dict[str, Any], step: dict[str, Any], previous_step: dic
         name in (candidate.get("locals") or {}) and candidate.get("function") != "<module>"
         for candidate in (step, previous_step)
     )
+
+
+def _mark_sorting(model: dict[str, Any], step: dict[str, Any]) -> None:
+    """The drawn list is being sorted (`a.sort(key=f)` runs `f`): it shows what it held before."""
+    value = {**(step.get("globals") or {}), **(step.get("locals") or {})}.get(model.get("name") or "")
+    if isinstance(value, dict) and value.get("sorting"):
+        model["sorting"] = True
 
 
 def _mark_writes(

@@ -175,7 +175,7 @@ class ExecutionTracer:
         self,
         output: CappedOutput,
         max_steps: int,
-        on_step: Callable[[dict[str, Any]], None] | None = None,
+        on_step: Callable[[dict[str, Any]], bool | None] | None = None,
         max_recorded: int | None = None,
     ) -> None:
         if max_steps < 1:
@@ -190,6 +190,8 @@ class ExecutionTracer:
         self.on_step = on_step
         # The type of the last exception raised, for the calls it goes on to end.
         self.raised = ""
+        # The previous step's lists, for one being sorted now (`SerializationContext.before`).
+        self.lists: dict[int, dict[str, Any]] = {}
 
     def trace(self, frame: FrameType, event: str, arg: Any) -> Callable[..., Any] | None:
         if frame.f_code.co_filename != USER_FILENAME:
@@ -228,8 +230,8 @@ class ExecutionTracer:
 
     def _record(self, snapshot: dict[str, Any]) -> None:
         self.steps.append(snapshot)
-        if self.on_step is not None:
-            self.on_step(snapshot)
+        if self.on_step is not None and self.on_step(snapshot):
+            self.max_recorded = len(self.steps)  # large enough: the program runs on unrecorded
 
     @staticmethod
     def _call_depth(frame: FrameType) -> int:
@@ -243,7 +245,8 @@ class ExecutionTracer:
         return depth
 
     def _snapshot(self, frame: FrameType, event: str, arg: Any) -> dict[str, Any]:
-        context = SerializationContext()
+        context = SerializationContext(before=self.lists)
+        self.lists = context.lists
         snapshot: dict[str, Any] = {
             "step": len(self.steps),
             "event": event,
@@ -339,7 +342,7 @@ def trace_code(
     source: str,
     stdin_text: str = "",
     max_steps: int = DEFAULT_MAX_STEPS,
-    on_step: Callable[[dict[str, Any]], None] | None = None,
+    on_step: Callable[[dict[str, Any]], bool | None] | None = None,
     max_recorded: int | None = None,
 ) -> dict[str, Any]:
     output = CappedOutput()
