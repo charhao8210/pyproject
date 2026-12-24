@@ -1142,7 +1142,7 @@ async function runCode() {
         } else if (payload.status === "exception") {
             setStatus("error", payload.error?.type || "Exception");
         } else if (payload.status === "timeout") {
-            setStatus("error", "TLE · trace saved");
+            setStatus("error", "TLE · time limit");
         } else {
             setStatus("error", "TLE · step limit");
         }
@@ -2041,6 +2041,7 @@ function renderRuntimeMessage(step) {
             ? "the program was stopped after the step limit"
             : message || "the program ran too long";
         setMessage(`TLE at line ${step.line}: ${reason}. This is where it was running when it stopped.\n`
+            + (type === "TimeoutError" ? "這個時間包含記錄每一步，程式本身不一定這麼慢。" : "")
             + `只顯示到停止前的 ${state.result.steps.length} 步，請用更小的測資。`, "tle");
         return;
     }
@@ -2265,7 +2266,8 @@ function renderGridAlgorithm(view) {
     const meta = document.createElement("div");
     meta.className = "algorithm-meta";
     const dimensions = document.createElement("span");
-    dimensions.textContent = `${view.name || "grid"}, ${rows.length} × ${columns}${view.truncated ? ", clipped" : ""}${view.carried ? ", last known state" : ""}`;
+    dimensions.textContent = `${view.name || "grid"}, ${rows.length} × ${columns}${view.truncated ? ", clipped" : ""}`;
+    addViewState(dimensions, view);
     // Only the marks this step really has are explained.
     const marked = (cells) => (cells || []).some((row) => (Array.isArray(row) ? row.some(Boolean) : Boolean(row)));
     const legend = [
@@ -2365,6 +2367,14 @@ function measureViewArea(meta) {
         width: elements.algorithmView.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1,
         height: Math.floor(elements.algorithmView.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - metaHeight - companionHeight - 1),
     };
+}
+
+// Beside a view's name and size: why the drawing is not simply the variable's value now.
+function addViewState(summary, view) {
+    const note = view.carried ? "last known state" : view.sorting ? "sorting…" : "";
+    if (!note) return;
+    summary.textContent += `, ${note}`;
+    summary.dataset.term = note;
 }
 
 function algorithmLegend(items) {
@@ -2545,9 +2555,9 @@ function indexedViewMeta(view, count) {
     const size = view.length
         ? `0–${count - 1} of ${view.length} items (the rest was not read)`
         : count ? `${count} items${view.truncated ? ", clipped" : ""}` : "empty";
-    summary.textContent = `${view.name || "array"}, ${size}${view.carried ? ", last known state" : ""}`;
-    if (view.carried) summary.dataset.term = "last known state";
-    else if (view.truncated || view.length) summary.dataset.term = "clipped";
+    summary.textContent = `${view.name || "array"}, ${size}`;
+    if (view.truncated || view.length) summary.dataset.term = "clipped";
+    addViewState(summary, view);
     (view.beyond || []).forEach((entry) => {
         summary.append(textSpan(`${entry.label} = ${entry.index} is past the drawn part`, "beyond-note"));
     });
@@ -2662,8 +2672,8 @@ function queueColumn(view) {
 function containerMeta(view, size = `size ${view.size}`) {
     const meta = document.createElement("div");
     meta.className = "algorithm-meta";
-    const summary = textSpan(`${view.name}, ${size}${view.carried ? ", last known state" : ""}`, "");
-    if (view.carried) summary.dataset.term = "last known state";
+    const summary = textSpan(`${view.name}, ${size}`, "");
+    addViewState(summary, view);
     const details = document.createElement("div");
     details.className = "algorithm-meta-details";
     const legend = [];
@@ -2711,26 +2721,18 @@ function renderLinkedListAlgorithm(view) {
             line.append(wrap);
             boxes[item.id] = node;
         });
+        if (row.end.kind === "freed") line.append(listArrow(), pointerEnd("", true));
         if (row.end.kind === "more") line.append(listArrow(), textSpan("…", "container-tag list-gap"));
         if (row.end.kind === "joins") line.append(listArrow(), textSpan(`${row.end.text} (another row)`, "container-tag list-gap"));
         return {row, line, boxes};
     });
     elements.algorithmView.append(...rows.map(({line}) => line));
-    // A pointer that is null now (`head = head->next` past the last node): `head ↓ ∅`.
-    (view.nulls || []).forEach((name) => {
+    // A pointer that is null now (`head = head->next` past the last node), `head ↓ ∅`, or whose
+    // node the program has deleted.
+    [...(view.nulls || []).map((name) => [name, false]), ...(view.freed || []).map((name) => [name, true])].forEach(([name, freed]) => {
         const line = document.createElement("div");
         line.className = "list-view";
-        const wrap = document.createElement("div");
-        wrap.className = "list-node-wrap";
-        const pointers = document.createElement("div");
-        pointers.className = "list-pointers";
-        pointers.append(textSpan(name, "container-tag is-strong"), textSpan("↓", "container-tag"));
-        const empty = document.createElement("div");
-        empty.className = "list-node is-null";
-        empty.title = `${name} is null`;
-        empty.append(textSpan("∅", ""));
-        wrap.append(pointers, empty);
-        line.append(wrap);
+        line.append(pointerEnd(name, freed));
         elements.algorithmView.append(line);
     });
     // A cycle: a line from the last node back under the row to the node it links to.
@@ -2748,6 +2750,22 @@ function renderLinkedListAlgorithm(view) {
         back.style.top = `${to.offsetTop + to.offsetHeight}px`;
         line.append(back);
     });
+}
+
+// Where a pointer (or, without a name, the row's last link) ends without a node.
+function pointerEnd(name, freed) {
+    const wrap = document.createElement("div");
+    wrap.className = "list-node-wrap";
+    const pointers = document.createElement("div");
+    pointers.className = "list-pointers";
+    if (name) pointers.append(textSpan(name, "container-tag is-strong"), textSpan("↓", "container-tag"));
+    const box = document.createElement("div");
+    box.className = freed ? "list-node is-freed" : "list-node is-null";
+    if (freed) box.dataset.term = "已釋放";
+    else box.title = `${name} is null`;
+    box.append(textSpan(freed ? "已釋放" : "∅", ""));
+    wrap.append(pointers, box);
+    return wrap;
 }
 
 function listArrow() {
@@ -3073,7 +3091,8 @@ function layoutRecursionTree(nodes) {
         if (node.parent === null || node.parent === undefined) roots.push(node);
         else children.set(node.parent, [...(children.get(node.parent) || []), node]);
     });
-    const longest = Math.max(...nodes.map((node) => recursionNodeText(node).length));
+    // `✕ ZeroDivisionError` is the point of such a node, so it sets the width too.
+    const longest = Math.max(...nodes.map((node) => Math.max(recursionNodeText(node).length, node.exception ? node.exception.length + 2 : 0)));
     const width = Math.max(90, Math.min(300, Math.round(longest * RECURSION_NODE.charWidth + 24)));
     const positions = new Map();
     let leaves = 0;
@@ -3130,6 +3149,7 @@ function renderRecursionTreeAlgorithm(view) {
         ["active", "Running now"],
         ["on-stack", "Waiting on a call"],
         ["returned", "Returned"],
+        ...(nodes.some((node) => node.exception) ? [["failed", "Exception"]] : []),
     ]));
     // Pinned to the visible width, so the legend stays in view while the tree scrolls.
     meta.style.width = `${Math.max(0, algorithmViewArea().width)}px`;
@@ -3188,10 +3208,11 @@ function renderRecursionTreeAlgorithm(view) {
         const classes = ["recursion-node"];
         if (node.id === view.current) classes.push("current");
         else if (onStack.has(node.id)) classes.push("on-stack");
-        else if (returned) classes.push("returned");
+        else if (returned) classes.push(node.exception ? "failed" : "returned");
+        const ending = returned && (node.exception ? `✕ ${node.exception}` : node.return_value !== null && `→ ${node.return_value}`);
         const group = svgElement("g", {class: classes.join(" "), transform: `translate(${position.x} ${position.y})`});
         group.append(svgElement("rect", {width: nodeWidth, height: nodeHeight, rx: 4}));
-        const label = svgElement("text", {class: "recursion-label", x: 10, y: node.return_value !== null && returned ? 18 : 27});
+        const label = svgElement("text", {class: "recursion-label", x: 10, y: ending ? 18 : 27});
         if (node.order) {
             const order = svgElement("tspan", {class: "recursion-order"});
             order.textContent = `#${node.order} `;
@@ -3199,9 +3220,9 @@ function renderRecursionTreeAlgorithm(view) {
         }
         label.append(truncate(node.label, maxChars - (node.order ? String(node.order).length + 2 : 0)));
         group.append(label);
-        if (returned && node.return_value !== null) {
+        if (ending) {
             const result = svgElement("text", {class: "recursion-return", x: 10, y: 36});
-            result.textContent = truncate(`→ ${node.return_value}`, maxChars);
+            result.textContent = truncate(ending, maxChars);
             group.append(result);
         }
         const title = svgElement("title");

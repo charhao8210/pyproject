@@ -14,6 +14,7 @@ MAX_STRING_LENGTH = 1_000
 MIN_TRAILING_FILL = 10
 # Longer sequences are not checked for an all-zero unread tail.
 MAX_TAIL_SCAN_ITEMS = 1_000_000
+EMPTY_LIST_SIZE = [].__sizeof__()
 
 
 @dataclass
@@ -23,6 +24,9 @@ class SerializationContext:
     max_items: int = MAX_ITEMS
     # Links followed without going a level deeper (`node.next`), shared by the whole step.
     links: int = 0
+    # Serialized lists by object id: this step's, and the step's before it.
+    lists: dict[int, dict[str, Any]] = field(default_factory=dict)
+    before: dict[int, dict[str, Any]] = field(default_factory=dict)
 
 
 def serialize_locals(
@@ -165,6 +169,14 @@ def _serialize_container(
     result: dict[str, Any] = {"type": type_name, "object_id": object_id}
     if isinstance(value, deque):
         result["class_name"] = "deque"
+    if type(value) is list:
+        # CPython empties a list while `a.sort(key=f)` runs f, and gives it an allocated size of
+        # -1, one pointer less than any other empty list: draw what it held before the sort.
+        if not value and value.__sizeof__() < EMPTY_LIST_SIZE:
+            result = {**context.before.get(object_id, result), "sorting": True}
+        context.lists[object_id] = result
+        if "items" in result:
+            return result
 
     if depth >= context.max_depth:
         result["truncated"] = True

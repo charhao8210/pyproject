@@ -70,7 +70,7 @@ Then open <http://127.0.0.1:8000>.
 1. Choose `Python` or `C++` under Language.
 2. Paste the program into Source code and its input into Test data (stdin).
 3. Pick a card under 「這個程式在做什麼？」 and check the variables below it.
-4. Press `Run as …` (about 1–3 s for Python, 1–30 s for C++).
+4. Press `Run as …` (about 1–10 s for Python, 1–30 s for C++).
 5. Step with `→` / `←` or the timeline; press Edit code to change the program or the algorithm.
 
 ## Test
@@ -124,7 +124,7 @@ The browser never interprets program semantics; it only draws the JSON the backe
 
 ## Limitations
 
-- Built for small inputs: at most 5,000 steps are shown. Python runs up to 50,000 steps and 3 s (the page says how many steps ran and how the run ended); C++ up to 30 s, and a line inside a loop stops at most 1,000 times, after which it runs on without stopping and the page names the skipped lines.
+- Built for small inputs: at most 5,000 steps are shown. Python runs up to 50,000 steps and 10 s, recording included (the page says how many steps ran and how the run ended); C++ up to 30 s, and a line inside a loop stops at most 1,000 times, after which it runs on without stopping and the page names the skipped lines.
 - Python can import only `sys` (`stdin`, `exit`, `setrecursionlimit`), `collections` (`deque`, `defaultdict`, `Counter`), `functools` (`cmp_to_key`), `heapq`, `bisect`, and `math`; `open`, `eval`, `exec`, async, threads, file I/O, network, and third-party libraries are not available.
 - C++ relies on GCC, GDB, and libstdc++ internals; MSVC's STL and libc++ are not supported. Decoded: `vector` (including `vector<bool>`), `string`, native arrays, `std::array`, `pair`, `queue` / `stack` / `deque`, `priority_queue`, and `set` / `multiset` / `map` / `multimap` of builtin or pair elements. `unordered_*` shows "contents not decoded"; 3D arrays are not read.
 - Containers are read up to 50 items and 4 levels deep, strings up to 1,000 characters, output up to 100,000 characters.

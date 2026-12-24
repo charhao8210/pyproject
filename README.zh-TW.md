@@ -282,7 +282,7 @@ macOS 內建的 `g++` 通常實際上是 Clang，使用的是 libc++；本專案
 2. 把程式貼進 Source code。
 3. 程式會讀輸入的話，把資料貼進 Test data（stdin）。
 4. 在右邊「這個程式在做什麼？」選一張卡片，確認下方要畫的變數。
-5. 按 `Run as …`（Python 約 1–3 秒，C++ 約 1–30 秒）。
+5. 按 `Run as …`（Python 約 1–10 秒，C++ 約 1–30 秒）。
 6. 用 `→`／`←` 或時間軸逐步查看；要改程式或換演算法就按 Edit code。
 
 ## 執行測試
@@ -387,7 +387,7 @@ python -m uvicorn app.main:app --reload --port 8765
 
 ## 已知限制
 
-- 給小測資用：一次最多顯示 5,000 步。Python 程式最多跑 50,000 步、3 秒（畫面會寫共跑了幾步、怎麼結束）；C++ 最多 30 秒，迴圈裡的每一行最多停 1,000 次，之後照常執行但不再停，畫面會標出是哪幾行。
+- 給小測資用：一次最多顯示 5,000 步。Python 程式最多跑 50,000 步、10 秒（包含記錄每一步的時間；畫面會寫共跑了幾步、怎麼結束）；C++ 最多 30 秒，迴圈裡的每一行最多停 1,000 次，之後照常執行但不再停，畫面會標出是哪幾行。
 - Python 只能 import `sys`（`stdin`、`exit`、`setrecursionlimit`）、`collections`（`deque`、`defaultdict`、`Counter`）、`functools`（`cmp_to_key`）、`heapq`、`bisect`、`math`；不能用 `open`、`eval`、`exec`、async、執行緒、檔案 I/O、網路或第三方函式庫。
 - C++ 依賴 GCC、GDB 與 libstdc++ 內部結構，不支援 MSVC STL 或 libc++。可解析 `vector`（含 `vector<bool>`）、`string`、原生陣列、`std::array`、`pair`、`queue`／`stack`／`deque`、`priority_queue`、`set`／`multiset`／`map`／`multimap`（元素是內建型別或 pair）；`unordered_*` 只顯示「contents not decoded」，三維陣列不會讀取。
 - 容器最多讀 50 項、巢狀 4 層，字串 1,000 字元，輸出 100,000 字元。

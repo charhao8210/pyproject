@@ -1421,6 +1421,7 @@ h2 {
 .legend-swatch.done { background: var(--pencil); }
 .legend-swatch.on-stack { border: 1.5px solid var(--pencil); }
 .legend-swatch.returned { opacity: 0.45; }
+.legend-swatch.failed { border: 1.5px solid var(--red); }
 .legend-swatch.reading { border: 2px dashed var(--highlighter); }
 
 /* The tree scrolls sideways; its summary and legend stay pinned to the panel's left edge. */
@@ -1905,6 +1906,15 @@ h2 {
     grid-template-columns: 44px;
 }
 
+/* A pointer or link to a node the C++ program has deleted (approved 2026-12-24). */
+.list-node.is-freed {
+    grid-template-columns: auto;
+    border: 1px dashed var(--red);
+    background: transparent;
+    color: var(--red-text);
+    font-size: 13px;
+}
+
 .list-node > span {
     display: grid;
     place-items: center;
@@ -2098,6 +2108,12 @@ h2 {
     opacity: 0.5;
 }
 
+/* A call an exception ended (approved 2026-12-24): not dimmed like one that returned. */
+.recursion-node.failed rect {
+    stroke: var(--red);
+    stroke-width: 1.5;
+}
+
 .recursion-label,
 .recursion-return {
     fill: var(--pencil);
@@ -2113,6 +2129,10 @@ h2 {
 .recursion-return {
     fill: var(--syn-string);
     font-size: 12px;
+}
+
+.recursion-node.failed .recursion-return {
+    fill: var(--red-text);
 }
 
 /* Call order: #1 is the first call made after main / <module>. */

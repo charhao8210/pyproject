@@ -1,6 +1,8 @@
 """Fixes for the problems in the tester's report of 2026-12-24 (numbers are the report's)."""
 
+import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,7 @@ from app.containers import entry_text
 from app.cpp_runner import _debuggable_source, _serialize_cpp_value
 from app.main import app
 from app.runner import run_debugger
+from app.tracer import trace_code
 
 requires_cpp = pytest.mark.skipif(
     not (shutil.which("g++") and shutil.which("gdb")),
@@ -380,3 +383,129 @@ int main() {
     # In `rev` main's vector really is out of scope.
     inside = [step["views"]["array:a"] for step in result["steps"] if step["function"] == "rev" and step["event"] == "line"]
     assert inside and all(view["carried"] for view in inside)
+
+
+# Second report, 2026-12-24: Chinese text, long traces, sorting with a key
+
+
+def test_text_of_any_language_runs_whatever_the_code_page() -> None:
+    code = "# 以 25 個位元表示棋盤，預先計算攻擊範圍，简体 é 😀\narr = ['答案', '𠮷 😀']\nprint(arr[1], input())\n"
+    result = run_debugger(code, stdin_text="中文 é 简体 😀\n")
+    assert result["status"] == "completed"
+    assert result["steps"][-1]["stdout"] == "𠮷 😀 中文 é 简体 😀\n"
+    assert [item["value"] for item in result["steps"][-1]["locals"]["arr"]["items"]] == ["答案", "𠮷 😀"]
+    # Characters some readers take for the end of a line do not cut a step in two.
+    split = run_debugger("s = 'a\\u2028b\\x85c'\nt = s\nprint(len(t))\n")
+    assert [step["line"] for step in split["steps"]] == [1, 2, 3, 3]
+
+
+@requires_cpp
+def test_cpp_strings_show_text_of_any_language() -> None:
+    code = '#include <iostream>\n#include <string>\nusing namespace std;\n// 中文註解\nint main() {\n    string s;\n    cin >> s;\n    string t = "答案é";\n    cout << t << s;\n    return 0;\n}\n'
+    result = run_debugger(code, stdin_text="中文😀\n", language="cpp")
+    shown = next(step["locals"] for step in result["steps"] if step["line"] == 9)
+    assert (shown["s"]["value"], shown["t"]["value"]) == ("中文😀", "答案é")
+    assert result["steps"][-1]["stdout"] == "答案é中文😀"
+
+
+def test_a_crash_of_the_worker_is_not_shown_as_a_traceback(monkeypatch, capsys) -> None:
+    trace = "Traceback (most recent call last):\n  File \"worker.py\", line 1, in main\nValueError: boom\n"
+    monkeypatch.setattr("app.runner.subprocess.run", lambda command, **_: subprocess.CompletedProcess(command, 1, "", trace))
+    response = TestClient(app).post("/api/debug", json={"code": "x = 1\n", "stdin": "", "language": "python"})
+    assert response.status_code == 500
+    assert "Traceback" not in response.text and "worker.py" not in response.text and "ValueError: boom" in response.text
+    assert trace.strip() in capsys.readouterr().err  # the server's own window still has all of it
+
+
+LONG_TRACE = """data = [(i * 37) % 101 for i in range(60)]
+count = {}
+for x in data:
+    count[x] = count.get(x, 0) + 1
+total = 0
+for i in range(len(data)):
+    for j in range(i + 1, len(data)):
+        if data[i] > data[j]:
+            total += 1
+print(total)
+"""
+
+
+def test_a_long_trace_that_ends_is_not_called_tle() -> None:
+    result = run_debugger(LONG_TRACE)
+    assert (result["status"], len(result["steps"]), result["steps"][-1]["stdout"]) == ("completed", 4691, "844\n")
+
+
+def test_the_worker_sends_each_step_once(monkeypatch) -> None:
+    answers = []
+    run = subprocess.run
+
+    def recorded(*args, **kwargs):
+        answers.append(run(*args, **kwargs))
+        return answers[-1]
+
+    monkeypatch.setattr("app.runner.subprocess.run", recorded)
+    result = run_debugger("def f(n):\n    return 1 // n\nf(0)\n")
+    assert len(answers[0].stdout) < 1000 and "steps" not in json.loads(answers[0].stdout)
+    # The exception step added after the program ended is there too.
+    assert result["steps"][-1]["event"] == "exception" and [step["step"] for step in result["steps"]] == list(range(len(result["steps"])))
+
+
+SORT_WITH_KEY = """def key(p):
+    return p % 10
+b = []
+a = [31, 12, 45, 23]
+a.sort(key=key)
+print(a)
+"""
+
+
+def test_a_list_is_drawn_while_its_sort_calls_the_key_function() -> None:
+    result = run_debugger(SORT_WITH_KEY, choice={"algorithm": "sorting", "variables": {"array": "a"}})
+    inside = [step for step in result["steps"] if step["function"] == "key"]
+    assert len(inside) == 12
+    for step in inside:
+        assert [item["value"] for item in step["globals"]["a"]["items"]] == [31, 12, 45, 23]
+        assert step["globals"]["b"]["items"] == []  # an empty list stays empty
+    views = [step["visualization"] for step in inside]
+    assert all(view["values"] == [31, 12, 45, 23] and not view["written"] for view in views[:-1])
+    assert all(view["sorting"] for view in views[:-1]) and not any("sorting" in view for view in [views[-1], result["steps"][-1]["visualization"]])
+    assert all(step["views"]["array:a"]["sorting"] for step in inside[:-1])
+    # Sorted once the last call is back: the entries that hold another value are marked.
+    assert (views[-1]["values"], views[-1]["written"]) == ([31, 12, 23, 45], [2, 3])
+
+
+def test_a_list_of_rows_is_drawn_while_it_is_sorted_by_a_lambda() -> None:
+    code = "pairs = [[3, 'c'], [1, 'a'], [2, 'b']]\nfirst = pairs[0]\npairs.sort(key=lambda p: p[0])\nprint(pairs)\n"
+    result = run_debugger(code, choice={"algorithm": "sorting", "variables": {"array": "pairs"}})
+    views = [step["visualization"] for step in result["steps"] if step["function"] == "<lambda>"]
+    assert views and all(view["rows"] == [[3, "c"], [1, "a"], [2, "b"]] for view in views[:-1])
+    assert views[-1]["rows"] == [[1, "a"], [2, "b"], [3, "c"]] and views[-1]["written"]
+
+
+def test_a_program_with_a_very_large_trace_runs_on_unrecorded() -> None:
+    # `on_step` answers True once the trace is as large as it may get.
+    result = trace_code("total = 0\nfor i in range(20):\n    total += i\nprint(total)\n", on_step=lambda step: step["step"] == 9)
+    assert (result["status"], len(result["steps"])) == ("completed", 10) and result["total_steps"] > 40
+
+
+# The page
+
+
+def _static(name: str) -> str:
+    return (Path(__file__).resolve().parents[1] / "app" / "static" / name).read_text(encoding="utf-8")
+
+
+def test_the_two_kinds_of_tle_are_named_apart() -> None:
+    assert '"TLE · time limit"' in _static("app.js") and '"TLE · step limit"' in _static("app.js")
+
+
+def test_a_running_sort_is_named_beside_the_view() -> None:
+    assert '"sorting…"' in _static("app.js") and 'term: "sorting…"' in _static("terms.js")
+
+
+def test_freed_nodes_and_calls_ended_by_an_exception_have_their_own_mark() -> None:
+    script, style, terms = _static("app.js"), _static("style.css"), _static("terms.js")
+    assert "view.freed" in script and 'row.end.kind === "freed"' in script and "node.exception" in script
+    for selector in (".list-node.is-freed", ".recursion-node.failed rect", ".legend-swatch.failed"):
+        assert selector in style
+    assert 'term: "已釋放"' in terms and 'term: "Exception"' in terms
