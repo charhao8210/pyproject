@@ -15,7 +15,7 @@ class Loop(NamedTuple):
     # GDB stops on a C++ `for`/`while` header only when the loop is entered, not on
     # every iteration, so a stop there begins a new run of the loop. Python reports
     # the header on every iteration, and so does C++ for a loop written on one line
-    # (`while(t--) solve();`, `cpp_runner._one_line_loop_addresses`).
+    # (`while(t--) solve();`, `cpp_runner._line_table`).
     header_starts_run: bool
 
 

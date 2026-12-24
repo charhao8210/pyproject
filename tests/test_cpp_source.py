@@ -159,3 +159,31 @@ def test_classify_gdb_reported_types() -> None:
     assert classify_type("const int", 0, aliases) is None
     assert classify_type("int (int)", 0, aliases) is None
     assert classify_type("Node", 1, aliases) is None
+
+
+def test_recursive_functions_are_found_with_their_closing_line_and_return_type() -> None:
+    source = """\
+#define int long long
+typedef vector<int> vi;
+int twice(int x) { return 2 * x; }
+static vi build(int n) {
+    if (n) return build(n - 1);
+    return {};
+}
+struct Tree {
+    bool find(int x) { return find(x - 1); }
+};
+int main() {
+    auto dfs = [&](auto self, int u) -> bool {
+        return self(self, u - 1);
+    };
+    function<int(int)> up = [&](int n) {
+        while (n) { n = up(n - 1); }
+        return n;
+    };
+}
+"""
+    assert analyze_source(source).recursive == {
+        7: "vector<long long>", 9: "bool", 14: "bool", 18: "long long", 19: "",
+    }
+    assert analyze_source("int f() { return 1; }\nint main() { f(); }\n").recursive == {}

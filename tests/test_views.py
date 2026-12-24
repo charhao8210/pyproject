@@ -174,3 +174,121 @@ int main() {
         "hanoi(1,'1','2','3')",
         "hanoi(1,'2','1','3')",
     ]
+
+
+def _reads(source: str, line: int, language: str = "python", view: str = "array:a") -> list[list[int]]:
+    result = run_debugger(source, language=language)
+    return [step["views"][view]["reading"] for step in result["steps"] if step["line"] == line and step["event"] == "line"]
+
+
+PY_BUBBLE = """\
+a = [5, 1, 4]
+n = len(a)
+for i in range(n):
+    for j in range(n - i - 1):
+        if a[j] > a[j + 1]:
+            a[j], a[j + 1] = a[j + 1], a[j]
+"""
+
+
+def test_reading_marks_the_entries_the_line_compares_not_the_round_counter() -> None:
+    # User report 2026-12-24: `i`, which never indexes `a`, was the yellow one.
+    assert _reads(PY_BUBBLE, 5) == [[0, 1], [1, 2], [0, 1]]
+    steps = run_debugger(PY_BUBBLE)["steps"]
+    assert {marker["label"] for step in steps for marker in step["views"]["array:a"]["markers"]} == {"j"}
+
+
+def test_reading_leaves_out_entries_only_written_or_never_reached() -> None:
+    assert _reads("a = [3, 4]\nfor i in range(2):\n    a[i] = 0\n    a[i] += 1\n", 3) == [[], []]
+    assert _reads("a = [3, 4]\nfor i in range(2):\n    a[i] = 0\n    a[i] += 1\n", 4) == [[0], [1]]
+    # j = -1: Python stops at `j >= 0` and never reads a[-1]; a literal a[-1] is the last entry.
+    insertion = "a = [2, 1]\nkey = a[1]\nj = 0\nwhile j >= 0 and a[j] > key:\n    j -= 1\nx = a[-1]\n"
+    assert _reads(insertion, 4) == [[0], []]
+    assert _reads(insertion, 6) == [[1]]
+
+
+def test_a_graph_does_not_print_the_old_value_of_an_entry_the_line_sets() -> None:
+    # User report 2026-12-24: the vertex was ticked while the text still said `vis[v] = False`.
+    source = """\
+from collections import deque
+g = [[1, 2], [0], [0]]
+vis = [False] * 3
+q = deque([0])
+vis[0] = True
+while q:
+    u = q.popleft()
+    for v in g[u]:
+        if not vis[v]:
+            vis[v] = True
+            q.append(v)
+"""
+    steps = run_debugger(source)["steps"]
+    texts = {line: [entry["text"] for step in steps if step["line"] == line for entry in step["views"]["graph:g"]["reading"]] for line in (5, 9, 10)}
+    assert texts == {5: [], 9: ["vis[v] = False", "vis[v] = False", "vis[v] = True", "vis[v] = True"], 10: []}
+
+
+@requires_cpp
+def test_cpp_reading_and_index_labels_are_the_step_s_own() -> None:
+    # C++ runs `j++` before the next stop: the label must not sit one entry past the pair read.
+    source = """\
+#include <iostream>
+using namespace std;
+int main() {
+    int a[3] = {5, 1, 4};
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 2 - i; j++)
+            if (a[j] > a[j + 1])
+                swap(a[j], a[j + 1]);
+    cin >> a[0];
+}
+"""
+    steps = run_debugger(source, language="cpp", stdin_text="7")["steps"]
+    views = [step["views"]["array:a"] for step in steps if step["line"] in (7, 8)]
+    assert [view["reading"] for view in views] == [[0, 1], [0, 1], [1, 2], [1, 2], [0, 1]]
+    assert all([marker["index"] for marker in view["markers"]] == view["reading"][:1] for view in views)
+    assert next(step for step in steps if step["line"] == 9)["views"]["array:a"]["reading"] == []
+
+
+@requires_cpp
+def test_cpp_calls_return_their_values_all_the_way_to_main() -> None:
+    # User report 2026-12-24: the trace ended inside f(0) and no call showed its result.
+    source = """\
+#include <string>
+#include <vector>
+using namespace std;
+int f(int n) {
+    string s = "a string too long for its own buffer";
+    if (n == 0) return 0;
+    int late = f(n - 1);
+    return n + late;
+}
+bool odd(int n);
+bool even(int n) { return n == 0 ? true : odd(n - 1); }
+bool odd(int n) { return n == 0 ? false : even(n - 1); }
+vector<int> upTo(int n) {
+    if (n == 0) return {};
+    vector<int> v = upTo(n - 1);
+    v.push_back(n);
+    return v;
+}
+double half(int n) { return n == 0 ? 1 : half(n - 1) / 2; }
+int once(int n) { return n; }
+int main() {
+    f(2); even(1); upTo(2); half(1); once(1);
+}
+"""
+    result = run_debugger(source, language="cpp")
+    nodes = result["algorithm"]["recursion_tree"]["nodes"]
+    assert [(node["label"], node["parent"], node["return_value"]) for node in nodes] == [
+        ("main()", None, None),
+        ("f(2)", 0, "3"), ("f(1)", 1, "1"), ("f(0)", 2, "0"),
+        ("even(1)", 0, "false"), ("odd(0)", 4, "false"),
+        ("upTo(2)", 0, "[1,2]"), ("upTo(1)", 6, "[1]"), ("upTo(0)", 7, "[]"),
+        ("half(1)", 0, "0.5"), ("half(0)", 9, "1"),
+        # Only recursive functions stop where they return.
+        ("once(1)", 0, None),
+    ]
+    returns = [step for step in result["steps"] if step["event"] == "return"]
+    assert returns[-1]["function"] == "main" and result["steps"][-1] is returns[-1]
+    # f(0) left before `late` was set, and its string is already destroyed.
+    assert [sorted(step["locals"]) for step in returns[:3]] == [["n"], ["late", "n"], ["late", "n"]]

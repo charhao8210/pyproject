@@ -102,6 +102,9 @@ def variable_usage(
                     effect["after"][name] = new
         frame_scopes[key] = scope
         frame_steps[key] = index
+        if step.get("event") == "return":
+            # The next step at this depth is another call (C++ has no `call` event to say so).
+            del frame_scopes[key], frame_steps[key]
         current = {
             "line": on_line, "changed": changed, "new": [], "appearing": {}, "next": {}, "after": {},
         }

@@ -164,6 +164,9 @@ class SourceModel:
     declared_types: dict[tuple[int, str], tuple[tuple[int, str], ...]] = field(default_factory=dict)
     # Structs with a `next` pointer to their own type: linked list nodes (`_node_types`).
     node_types: frozenset[str] = frozenset()
+    # Closing-brace line of every recursive function, and of `main` → its return type, "" when
+    # there is no value to show (`_recursive_functions`). Empty when nothing is recursive.
+    recursive: dict[int, str] = field(default_factory=dict)
 
     def declared_type(self, name: str, line: int, is_global: bool = False) -> str | None:
         """The type `name` was declared with, for a stop on `line`: the last declaration in
@@ -211,6 +214,7 @@ def analyze_source(source: str) -> SourceModel:
         lambdas=tuple(_named_lambdas(text, index)),
         declared_types=_declared_types(text, index),
         node_types=node_types,
+        recursive=_recursive_functions(text, index, {**aliases, **macros}),
     )
 
 
@@ -308,6 +312,46 @@ def _named_lambdas(text: str, index: _TextIndex) -> list[tuple[int, int, str]]:
                     lambdas.append((index.line_of(position), index.line_of(closing), match.group(1)))
                 break
     return lambdas
+
+
+_FUNCTION = re.compile(r"\b([A-Za-z_]\w*)\s*\(([^;{}]*)\)\s*(?:const\s*)?\{")
+_CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(")
+
+
+def _recursive_functions(text: str, index: _TextIndex, aliases: dict[str, str]) -> dict[int, str]:
+    """`{closing line: return type}` of the functions and named lambdas that can call themselves,
+    directly or through each other, plus `main` so a trace ends where the recursion came from."""
+    found: list[tuple[str, int, str]] = []
+    called: dict[str, set[str]] = {}
+    for match in _FUNCTION.finditer(text):
+        name, opening = match.group(1), match.end() - 1
+        closing = index.closing_brace(opening)
+        if name in {"if", "for", "while", "switch", "catch"} or closing is None:
+            continue
+        head = text[max(text.rfind(mark, 0, match.start()) for mark in ";{}") + 1 : match.start()]
+        head = _STORAGE_WORDS.sub("", re.sub(r"\b(?:public|private|protected)\s*:", "", head))
+        found.append((name, index.line_of(closing), head))
+        called.setdefault(name, set()).update(_CALL.findall(text[opening:closing]))
+    lines = text.split("\n")
+    for first, last, name in _named_lambdas(text, index):
+        head, body = lines[first - 1], "\n".join(lines[first - 1 : last])
+        # `auto dfs = [&](auto self, int v) -> int {` calls itself as `self(self, w)`.
+        own = re.search(r"\]\s*\(\s*(?:const\s+)?auto\s*&{0,2}\s*([A-Za-z_]\w*)", head)
+        returned = re.search(r"->\s*([\w:<>, ]+?)\s*\{", head) or re.search(r"\bfunction\s*<\s*([\w:<>, ]+?)\s*\(", head)
+        found.append((name, last, returned.group(1) if returned else ""))
+        calls = set(_CALL.findall(body))
+        called.setdefault(name, set()).update(calls | {name} if own and own.group(1) in calls else calls)
+    for _ in called:
+        for calls in called.values():
+            calls.update(*(called[name] for name in list(calls) if name in called))
+    recursive = {
+        line: _normalize_type(expand_aliases(returned, aliases))
+        for name, line, returned in found
+        if name in called[name] and name != "main"
+    }
+    if recursive:
+        recursive.update((line, "") for name, line, _ in found if name == "main")
+    return recursive
 
 
 def strip_code(source: str) -> str:

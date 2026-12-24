@@ -13,12 +13,14 @@ from typing import Any, Iterable
 from .analyzer import analyze_execution
 from .loops import loop_ranges
 from .cpp_source import (
+    CAST_SAFE_TYPES,
     TREE_KINDS,
     SourceModel,
     ValueSpec,
     analyze_source,
     _normalize_type,
     classify_type,
+    expand_aliases,
     fixed_array_type,
     strip_code,
     template_arguments,
@@ -46,6 +48,8 @@ SYMBOL_MARKER = "__PVDBG_SYMBOL__"
 REPEAT_MARKER = "__PVDBG_REPEAT__"
 # Printed by the last stop of a loop line that is then switched off.
 CAPPED_MARKER = "__PVDBG_CAPPED__"
+# Printed by the stop where a recursive function returns, before the value it returns.
+RETURN_MARKER = "__PVDBG_RETURN__"
 # Stops per line inside a loop: a long loop runs on unseen after that, so the trace still
 # reaches the end of the program (the user's knapsack, 990 runs a line, stays whole).
 MAX_LOOP_LINE_STOPS = 1000
@@ -60,6 +64,8 @@ LIST_MARKER = "@list"
 # Printed instead of a global that no line has touched since the previous stop.
 SAME_VALUE = "@same"
 MAX_VALUE_ITEMS = 50
+# The innermost frames read at a stop.
+MAX_STACK_FRAMES = 30
 MAX_TABLE_ROWS = 30
 MAX_TABLE_COLUMNS = 40
 UNREADABLE_VALUES = ("<optimized out>", "<unavailable>", "<error")
@@ -140,6 +146,9 @@ class _Discovery:
     # One-line loops (`while(t--) solve();`): the line's other code addresses (its
     # condition, its body, `i++`), where GDB stops on every iteration as well.
     repeat_addresses: dict[int, list[int]] = field(default_factory=dict)
+    # Where each recursive function (and `main`) starts to leave: address → closing line.
+    # `scopes` has the local names in scope there under the address.
+    returns: dict[int, int] = field(default_factory=dict)
 
 
 class CppCompilationError(ValueError):
@@ -212,6 +221,10 @@ def run_cpp_debugger(
                 workdir,
                 creation_flags,
             )
+            one_line_loops = {loop.first_line for loop in loop_ranges(source, "cpp") if loop.first_line == loop.last_line}
+            line_table = (
+                _line_table(executable_path, workdir, creation_flags) if one_line_loops or model.recursive else {}
+            )
             discovery = _discover(
                 debugger,
                 executable_path,
@@ -219,7 +232,8 @@ def run_cpp_debugger(
                 model,
                 workdir,
                 creation_flags,
-                _one_line_loop_addresses(source, executable_path, workdir, creation_flags),
+                {line: line_table[line] for line in sorted(one_line_loops) if len(line_table.get(line, ())) > 1},
+                _return_addresses(model, line_table, executable_path, workdir, creation_flags),
             )
             trace_output, trace_errors, timed_out = _run_trace(
                 debugger,
@@ -232,6 +246,7 @@ def run_cpp_debugger(
                 workdir,
                 creation_flags,
                 _loop_lines(source, discovery.break_lines),
+                {address: model.recursive[line] for address, line in discovery.returns.items()},
             )
     except subprocess.TimeoutExpired as error:
         raise CppExecutionTimeoutError(
@@ -319,7 +334,7 @@ def _compile_source(
             "-std=c++17",
             "-g",
             # DWARF 4: MinGW's objdump misnames DWARF 5 line-table files, and
-            # `_one_line_loop_addresses` reads that table.
+            # `_line_table` reads that table.
             "-gdwarf-4",
             "-O0",
             # Bounds-check `v[i]` and friends: an out-of-range read aborts instead of printing garbage.
@@ -359,6 +374,7 @@ def _discover(
     workdir: Path,
     creation_flags: int,
     loop_addresses: dict[int, list[int]] | None = None,
+    return_addresses: dict[int, int] | None = None,
 ) -> _Discovery:
     """Find breakpoint lines, DWARF scopes, and the types of namespace-scope variables."""
     candidates = _candidate_lines(source)
@@ -405,6 +421,9 @@ def _discover(
     if symbols:
         (workdir / "symbols.gdb").write_text("\n".join(symbols) + "\n", encoding="utf-8")
         scripts.extend(["-x", "symbols.gdb"])
+    for address in return_addresses or {}:
+        for command in (f"echo {RETURN_MARKER}{address}\\n", f"info scope *{address:#x}", f"echo {SCOPE_END_MARKER}\\n"):
+            scripts.extend(["-ex", command])
     # Each -ex command is isolated: an unknown name only fails its own whatis.
     type_queries: list[str] = []
     for candidate in model.globals:
@@ -465,6 +484,9 @@ def _discover(
         if "Scope for" in body or "no locals" in body.lower():
             names = frozenset(re.findall(r"^Symbol\s+([A-Za-z_]\w*)\s+is\b", body, re.MULTILINE))
             discovery.scopes[line] = discovery.scopes.get(line, frozenset()) | names
+    for address, body in re.findall(rf"{RETURN_MARKER}(\d+)\r?\n(.*?){SCOPE_END_MARKER}", output, re.DOTALL):
+        discovery.returns[int(address)] = (return_addresses or {})[int(address)]
+        discovery.scopes[int(address)] = frozenset(re.findall(r"^Symbol\s+([A-Za-z_]\w*)\s+is\b", body, re.MULTILINE))
     discovery.break_lines = sorted(break_lines)
     discovery.repeat_addresses = _repeat_addresses(output, loop_addresses, break_addresses, discovery.multi_location)
 
@@ -497,24 +519,14 @@ def _discover(
     return discovery
 
 
-def _one_line_loop_addresses(
-    source: str,
-    executable_path: Path,
-    workdir: Path,
-    creation_flags: int,
-) -> dict[int, list[int]]:
-    """Every statement address the line table gives each one-line loop's line.
-
-    GDB merges a line's entries, so `break file:line` stops once, before the loop;
-    objdump lists them all (`while(t--) solve();`: the jump, the call, the condition).
-    """
-    lines = {loop.first_line for loop in loop_ranges(source, "cpp") if loop.first_line == loop.last_line}
+def _objdump(options: list[str], executable_path: Path, workdir: Path, creation_flags: int) -> str:
+    """objdump's output, or nothing when it is missing or fails: only extra stops need it."""
     objdump = shutil.which("objdump")
-    if not lines or not objdump:
-        return {}
+    if not objdump:
+        return ""
     try:
-        completed = subprocess.run(
-            [objdump, "--dwarf=decodedline", executable_path.name],
+        return subprocess.run(
+            [objdump, *options, executable_path.name],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -523,19 +535,88 @@ def _one_line_loop_addresses(
             cwd=workdir,
             creationflags=creation_flags,
             check=False,
-        )
+        ).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return {}
+        return ""
+
+
+def _line_table(executable_path: Path, workdir: Path, creation_flags: int) -> dict[int, list[int]]:
+    """Every statement address the line table gives each line.
+
+    GDB merges a line's entries, so `break file:line` stops once, before a one-line loop;
+    objdump lists them all (`while(t--) solve();`: the jump, the call, the condition).
+    """
     addresses: dict[int, set[int]] = {}
     for match in re.finditer(
         rf"^{re.escape(CPP_FILENAME)}\s+(\d+)\s+(0x[0-9a-f]+)(?:\s+\d+)?\s+x\s*$",
-        completed.stdout,
+        _objdump(["--dwarf=decodedline"], executable_path, workdir, creation_flags),
         re.MULTILINE,
     ):
-        line = int(match.group(1))
-        if line in lines:
-            addresses.setdefault(line, set()).add(int(match.group(2), 16))
-    return {line: sorted(found) for line, found in addresses.items() if len(found) > 1}
+        addresses.setdefault(int(match.group(1)), set()).add(int(match.group(2), 16))
+    return {line: sorted(found) for line, found in addresses.items()}
+
+
+# The instructions that take a frame down before `ret`.
+_FRAME_TEARDOWN = re.compile(r"(?:pop|leave|add\s+\$0x[0-9a-f]+,%rsp|lea\s+[^,]*\(%rbp\),%rsp)")
+
+
+def _return_addresses(
+    model: SourceModel,
+    line_table: dict[int, list[int]],
+    executable_path: Path,
+    workdir: Path,
+    creation_flags: int,
+) -> dict[int, int]:
+    """Where each recursive function (and `main`) starts to leave → the line of its closing brace.
+
+    The lines alone never show a call returning (`return n + f(n - 1);` has one stop, before the
+    call). At this address the value is already in its register and destructors have run, but the
+    frame is still whole: at `ret` itself MinGW's unwind data loses the callers.
+    """
+    closing = {address: line for line in model.recursive for address in line_table.get(line, ())}
+    if not closing:
+        return {}
+    listing = _objdump(["-d", "--no-show-raw-insn"], executable_path, workdir, creation_flags)
+    # `_return_value_commands` names x86-64 registers.
+    if "x86-64" not in listing[:300]:
+        return {}
+    found: dict[int, int] = {}
+    for function in re.split(r"\n\s*\n", listing):
+        code = [
+            (int(address, 16), instruction)
+            for address, instruction in re.findall(r"^\s*([0-9a-f]+):\s+(\S.*)$", function, re.MULTILINE)
+        ]
+        # A lambda inside a recursive function has code of its own, without that closing line.
+        line = next((closing[address] for address, _ in code if address in closing), None)
+        if line is None:
+            continue
+        for position, (_, instruction) in enumerate(code):
+            if not re.match(r"(?:repz |bnd )?retq?\b", instruction):
+                continue
+            while position and _FRAME_TEARDOWN.match(code[position - 1][1]):
+                position -= 1
+            found[code[position][0]] = line
+    return found
+
+
+def _return_value_commands(return_type: str) -> list[str]:
+    """Print the value a function of this type is returning; nothing for types not read."""
+    if return_type == "bool":
+        return ["output (bool) ($rax & 255)"]
+    if return_type == "float":
+        return ["output $xmm0.v4_float[0]"]
+    if return_type == "double":
+        return ["output $xmm0.v2_double[0]"]
+    if return_type == "string":
+        return ["output *(const char **) $rax"]
+    vector = re.fullmatch(r"vector<([\w ]+)>", return_type)
+    if vector and vector.group(1) in CAST_SAFE_TYPES:
+        # The caller's object, whose address is returned: {start, finish, end_of_storage}.
+        pointers = f"(({vector.group(1)} **) $rax)"
+        return _range_commands(f"{pointers}[0]", f"{pointers}[1]", MAX_VALUE_ITEMS)
+    if return_type in CAST_SAFE_TYPES and return_type != "long double":
+        return [f"output ({return_type}) $rax"]
+    return []
 
 
 def _repeat_addresses(
@@ -698,13 +779,21 @@ def _extraction_plan(
         if sticky:
             sticky_flags.update(marked)
         plan[line] = [command for flag in marked for command in _mark_dirty(flag, sticky)]
-    for line in discovery.break_lines:
-        scope = discovery.scopes.get(line)
+    stops = [(line, line) for line in discovery.break_lines]
+    for key, line in [*stops, *discovery.returns.items()]:
+        scope = discovery.scopes.get(key)
         if scope is None:
             continue
         visible: dict[str, ValueSpec] = {}
         for spec in model.vectors:
-            if spec.name not in scope or not spec.visible_at(line):
+            if key != line:
+                # Leaving: the function's own containers are destroyed, its parameters are not.
+                kept = spec.parameter or (spec.kind in {"array", "matrix"} and spec.element != "string")
+                if not kept or not spec.declaration_line <= line <= (spec.scope_end_line or line):
+                    continue
+            elif not spec.visible_at(line):
+                continue
+            if spec.name not in scope:
                 continue
             current = visible.get(spec.name)
             if current is None or spec.declaration_line > current.declaration_line:
@@ -725,7 +814,7 @@ def _extraction_plan(
                     _value_commands(GLOBAL_MARKER, spec, cached=spec.kind != "list", sticky=f"$pv_dirty_{spec.name}" in sticky_flags)
                 )
         # Marking runs after extraction: the line itself executes after this stop.
-        plan[line] = commands + plan[line]
+        plan[key] = commands + plan.get(key, [])
     return plan
 
 
@@ -918,8 +1007,10 @@ def _run_trace(
     workdir: Path,
     creation_flags: int,
     capped_lines: Iterable[int] = (),
+    returns: dict[int, str] | None = None,
 ) -> tuple[str, str, bool]:
     capped_lines = set(capped_lines)
+    returns = returns or {}
     # After a line is switched off, values may change between any two stops.
     reread = ["if $pv_capped", *plan.get(-1, []), "end"] if capped_lines and plan.get(-1) else []
     commands = [
@@ -947,7 +1038,7 @@ def _run_trace(
         number += 1
         first_number = number
         locations = [f"{CPP_FILENAME}:{line}"]
-        repeats = repeat_addresses.get(line, [])
+        repeats = [address for address in repeat_addresses.get(line, []) if address not in returns]
         first_repeat = number + 1
         locations += [f"*{address:#x}" for address in repeats]
         number += len(repeats)
@@ -999,12 +1090,42 @@ def _run_trace(
                     *reread,
                     *plan.get(line, []),
                     f"echo {STACK_MARKER}\\n",
-                    "backtrace 30",
+                    f"backtrace {MAX_STACK_FRAMES}",
                     f"echo {END_MARKER}\\n",
                     "continue",
                     "end",
                 ]
             )
+    for address, return_type in returns.items():
+        commands.extend(
+            [
+                f"break *{address:#x}",
+                "commands",
+                "silent",
+                "set $pv_steps = $pv_steps + 1",
+                f"if $pv_steps > {max_steps}",
+                f"echo {LIMIT_MARKER}\\n",
+                "kill",
+                "quit",
+                "end",
+                f"echo {BEGIN_MARKER}\\n",
+                "frame",
+                f"echo {RETURN_MARKER}value\\n",
+                *_return_value_commands(return_type),
+                f"echo \\n{VECTOR_END_MARKER}\\n",
+                f"echo {ARGS_MARKER}\\n",
+                "info args",
+                f"echo {LOCALS_MARKER}\\n",
+                "info locals",
+                *reread,
+                *plan.get(address, []),
+                f"echo {STACK_MARKER}\\n",
+                f"backtrace {MAX_STACK_FRAMES}",
+                f"echo {END_MARKER}\\n",
+                "continue",
+                "end",
+            ]
+        )
     commands.append("run < input.txt")
     script_path = workdir / "trace.gdb"
     script_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
@@ -1299,9 +1420,12 @@ def _native_matrix_commands(name: str, spec: ValueSpec) -> list[str]:
 
 def _sequence_commands(expression: str, limit: int) -> list[str]:
     """Print a std::vector as `{a, b}`, followed by `...@<size>` when clipped."""
-    start = f"{expression}._M_impl._M_start"
+    return _range_commands(f"{expression}._M_impl._M_start", f"{expression}._M_impl._M_finish", limit)
+
+
+def _range_commands(start: str, finish: str, limit: int) -> list[str]:
     return [
-        f"set $pv_total = {expression}._M_impl._M_finish - {start}",
+        f"set $pv_total = {finish} - {start}",
         f"set $pv_len = $pv_total > {limit} ? {limit} : $pv_total",
         "if $pv_len > 0",
         f"output *{start}@$pv_len",
@@ -1437,6 +1561,8 @@ def _parse_trace(
             # A one-line loop's jump to its condition, or its body right after the
             # condition held: nothing changed since the stop before.
             step = None
+        if step is not None and step["event"] == "return":
+            step = _leaving_step(step, steps)
         if step is not None:
             steps.append(step)
         previous_end = match.end()
@@ -1453,6 +1579,24 @@ def _parse_trace(
         tail = tail[:partial]
     captured_stdout += _clean_program_output(tail)
     return steps, captured_stdout, incomplete_line
+
+
+def _leaving_step(step: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The stop where a call returns, with only the locals its last line could see.
+
+    An early `return` leaves later locals unset, and containers are already destroyed: GDB then
+    prints raw memory for both. Below the recorded frames the caller is unknown, so no step.
+    """
+    depth = len(step["stack"])
+    if depth >= MAX_STACK_FRAMES:
+        return None
+    last = next((earlier["locals"] for earlier in reversed(steps) if len(earlier["stack"]) == depth), {})
+    step["locals"] = {
+        name: value
+        for name, value in step["locals"].items()
+        if name in last and last[name].get("type") == value.get("type")
+    }
+    return step
 
 
 def _same_stop(earlier: dict[str, Any], later: dict[str, Any]) -> bool:
@@ -1515,10 +1659,13 @@ def _parse_step_block(
         flags=re.DOTALL,
     )
     arguments = _parse_variables(args_text)
+    leaving = RETURN_MARKER in header
     local_values = {
         name: value
         for name, value in _parse_variables(plain_locals_text).items()
-        if (
+        # A returning function's own strings are already destroyed.
+        if not (leaving and "string" in expand_aliases(model.declared_type(name, line) or "", model.aliases))
+        and (
             (repeat and name in model.line_declarations.get(line, ()))
             or (_declared_before(model, name, line) and name not in model.line_declarations.get(line, ()))
         )
@@ -1552,9 +1699,11 @@ def _parse_step_block(
                 declared = model.declared_type(name, line, is_global)
                 if declared:
                     scope[name] = {**value, "c_type": declared}
+    returned = _parse_marked_values(header, RETURN_MARKER).get("value")
     return {
         "step": index,
-        "event": "line",
+        "event": "return" if leaving else "line",
+        **({"return_value": _serialize_cpp_value(returned, "return")} if returned else {}),
         "filename": "<user_code.cpp>",
         "function": function_name,
         "line": line,

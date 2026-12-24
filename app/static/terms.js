@@ -6,7 +6,7 @@
         {group: "視覺化圖的標記", term: "Visited", tip: "已經走過的格子或節點：visited / vis 陣列為 true，或距離表已經有值（-1、INF 代表還沒走到）。牆壁永遠不算。"},
         {group: "視覺化圖的標記", term: "Frontier", tip: "還在 queue 或 stack 裡、等著被處理的格子。"},
         {group: "視覺化圖的標記", term: "Current", tip: "程式現在所在的格子或節點，例如 node、u、row/col 指到的位置。"},
-        {group: "視覺化圖的標記", term: "Reading", tip: "這一步被當作索引的位置，例如 i、j、mid、l、r 指到的那一格。只標在程式真的用這個變數索引的陣列上。"},
+        {group: "視覺化圖的標記", term: "Reading", tip: "這一行讀取的格子（黃色），例如 if a[j] > a[j + 1] 會標第 j 和 j + 1 格；只寫入的 a[j] = 0 不算。格子下方的 i、j、mid 是索引變數指到的位置，只標在程式真的用它索引的陣列上。"},
         {group: "視覺化圖的標記", term: "Changed", tip: "這一行執行後值改變的格子（橘框）。只比較前後兩步的值：寫入一樣的值不會標，erase 讓後面的元素往前移則會標。"},
         {group: "視覺化圖的標記", term: "Merged", tip: "merge sort 合併時，左右兩半已經放進合併結果（例如 result）的元素，畫成淡色：索引 i、j 左邊的格子。圖例寫成「已放進 result」。"},
         {group: "視覺化圖的標記", term: "New", tip: "這一行新加進容器的元素（push、push_back、append），只在這一步標成淺藍色，下一步恢復一般顏色。"},
