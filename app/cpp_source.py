@@ -114,7 +114,12 @@ EXTRACTED_TEMPLATES = ("vector<", "deque<", "queue<", "stack<", "priority_queue<
 
 @dataclass(frozen=True)
 class ValueSpec:
-    """A variable whose value the tracer extracts with explicit GDB commands."""
+    """A variable whose value the tracer extracts with explicit GDB commands.
+
+    Kind `home` is an array declared in a function: GDB prints it by itself, and only its place
+    is recorded. A parameter of kind `array` or `matrix` (`int a[]`, `int *a`, `int g[][5]`) is a
+    pointer without a length, which is read as far as the home it points into goes.
+    """
 
     name: str
     kind: str
@@ -231,7 +236,8 @@ def _node_types(text: str, index: _TextIndex) -> tuple[frozenset[str], list[tupl
             continue
         bodies.append((match.end() - 1, closing))
         name = match.group(1)
-        if re.search(rf"\b{re.escape(name)}\s*\*\s*next\b", text[match.end() : closing]):
+        # `Node *next;`, also after other pointers: `Node *prev, *next = nullptr;`.
+        if re.search(rf"\b{re.escape(name)}\s*(?:\*[^*;(){{}}]*(?:\{{[^{{}}]*\}}\s*)?,\s*)*\*\s*next\b", text[match.end() : closing]):
             names.add(name)
     return frozenset(names), bodies
 
@@ -621,6 +627,10 @@ class _TextIndex:
                 return offset
         return None
 
+    def enclosing_brace(self, position: int) -> int | None:
+        """Offset of the innermost `{` around `position`."""
+        return max((opening for opening, closing in self.matching.items() if opening < position < closing), default=None)
+
     def brace_starts_line(self, position: int) -> bool:
         line_start = self.line_starts[self.line_of(position) - 1]
         return not self.text[line_start:position].strip()
@@ -692,12 +702,16 @@ def _vector_type_pattern(aliases: dict[str, str]) -> re.Pattern[str]:
         (
             name
             for name, target in aliases.items()
-            if _normalize_type(expand_aliases(target, aliases)).startswith(EXTRACTED_TEMPLATES)
+            if classify_type(target, 0, aliases)
         ),
         key=len,
         reverse=True,
     )
-    alternatives = [r"(?:std::)?(?:vector|deque|queue|stack|priority_queue|multiset|set|multimap|map)\s*<"]
+    alternatives = [
+        r"(?:std::)?(?:vector|deque|queue|stack|priority_queue|multiset|set|multimap|map|pair)\s*<",
+        r"(?:(?:unsigned|signed|long|short|int|char|bool|double|float)\b\s*)+",
+        r"(?:std::)?string\b",
+    ]
     if alias_names:
         alternatives.append(r"(?:" + "|".join(map(re.escape, alias_names)) + r")\b")
     return re.compile(r"(?<![\w:.>])(?:" + "|".join(alternatives) + r")")
@@ -709,6 +723,9 @@ def _vector_declarations(
     aliases: dict[str, str],
 ) -> list[ValueSpec]:
     declarations: list[ValueSpec] = []
+    # `int *a` parameters, which are arrays only when the function uses them as one.
+    pointers: list[tuple[ValueSpec, int]] = []
+    members = {opening for opening, _ in _node_types(text, index)[1]}
     declarator = re.compile(r"\s*(?:const\b\s*)?(&&|&|\*)?\s*(?:const\b\s*)?([A-Za-z_]\w*)")
     for match in _vector_type_pattern(aliases).finditer(text):
         start = match.start()
@@ -726,7 +743,8 @@ def _vector_declarations(
         cursor = type_end
         while True:
             name_match = declarator.match(text, cursor)
-            if not name_match or name_match.group(1) == "*":
+            native = (classify_type(type_text, 0, aliases) or ("",))[0] in {"plain", "string"}
+            if not name_match or (name_match.group(1) == "*" and not native):
                 break
             name = name_match.group(2)
             if name in _NON_DECLARATOR_WORDS or name in aliases:
@@ -743,7 +761,15 @@ def _vector_declarations(
                     break
                 dimensions += 1
                 after = _skip_spaces(text, closing + 1)
-            classified = classify_type(type_text, dimensions, aliases)
+            pointer = name_match.group(1) == "*"
+            if native and (pointer and (dimensions or not parameter_like) or not pointer and not dimensions):
+                classified = None  # one value, a local pointer, or an array of pointers
+            else:
+                classified = classify_type(type_text, dimensions + pointer, aliases)
+            if classified and native and classified[:2] == ("array", "text"):
+                classified = None  # GDB prints a `char *` as its text
+            elif classified and native and not parameter_like:
+                classified = None if index.enclosing_brace(start) in members else ("home", "", "")
             span = _declaration_span(text, index, name_match.start(2), parameter_like)
             if classified and span:
                 ready, scope_end, inclusive = span
@@ -762,13 +788,50 @@ def _vector_declarations(
                             parameter=parameter_like,
                         )
                     )
+                    if native and pointer:
+                        pointers.append((declarations[-1], name_match.start(2)))
             if parameter_like:
                 break
             separator = _next_top_level_separator(text, name_match.end())
             if separator is None or text[separator] != ",":
                 break
             cursor = separator + 1
-    return declarations
+    single = _single_pointers(text, index, pointers)
+    return [spec for spec in declarations if spec not in single]
+
+
+def _single_pointers(text: str, index: _TextIndex, pointers: list[tuple[ValueSpec, int]]) -> list[ValueSpec]:
+    """`int *x` parameters that stand for one value (`swap(int *x, int *y)`), not for an array:
+    never subscripted, nor handed to a function that subscripts them."""
+    left = []
+    arrays: set[tuple[str, int]] = set()  # (function, position) of the parameters that are arrays
+    for spec, position in pointers:
+        opening = position
+        while index.paren_depth[opening] >= index.paren_depth[position]:
+            opening -= 1
+        body = text[_matching_close(text, opening) or opening :]
+        body = body[: _matching_close(body, body.find("{"))]
+        function = re.search(r"([A-Za-z_]\w*)\s*\Z", text[:opening])
+        key = (function.group(1) if function else "", len(_split_top_level(text[opening + 1 : position])) - 1)
+        left.append((spec, key, body))
+    for _ in range(len(left) + 1):
+        remaining = []
+        for spec, key, body in left:
+            name = re.escape(spec.name)
+            handed = (
+                (call.group(1), place)
+                for call in re.finditer(r"([A-Za-z_]\w*)\s*\(", body)
+                for place, argument in enumerate(_split_top_level(body[call.end() : _matching_close(body, call.end() - 1)]))
+                if re.match(rf"\s*{name}\s*(?:[-+]|\Z)", argument)
+            )
+            if re.search(rf"(?<![\w.]){name}\s*\[|\*\s*\(\s*{name}\s*\+", body) or any(call in arrays for call in handed):
+                arrays.add(key)
+            else:
+                remaining.append((spec, key, body))
+        if len(remaining) == len(left):
+            break
+        left = remaining
+    return [spec for spec, _, _ in left]
 
 
 def _declaration_span(

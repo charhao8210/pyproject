@@ -10,7 +10,7 @@
         {group: "視覺化圖的標記", term: "Changed", tip: "這一行執行後值改變的格子（橘框）。只比較前後兩步的值：寫入一樣的值不會標，erase 讓後面的元素往前移則會標。"},
         {group: "視覺化圖的標記", term: "Merged", tip: "merge sort 合併時，左右兩半已經放進合併結果（例如 result）的元素，畫成淡色：索引 i、j 左邊的格子。圖例寫成「已放進 result」。"},
         {group: "視覺化圖的標記", term: "New", tip: "這一行新加進容器的元素（push、push_back、append），只在這一步標成淺藍色，下一步恢復一般顏色。"},
-        {group: "視覺化圖的標記", term: "Linked list", tip: "鏈結串列：有 next 欄位的物件（例如 Node）畫成「值 | •」的方塊，箭頭指向 next。上方的名字是指到這個節點的變數（head、cur），∅ 代表 next 是 None（C++ 是 nullptr）；名字下面直接接一個 ∅ 方塊，代表這個指標現在是 None / nullptr（例如 head 走過最後一個節點）；從最後一個節點繞回前面的線代表有環。很長的串列只畫前 6 個和後 2 個，中間寫「… N …」，但被變數指到的節點一定畫出來。"},
+        {group: "視覺化圖的標記", term: "Linked list", tip: "鏈結串列：有 next 欄位（Python 也認得 nxt、link、next_node）的物件（例如 Node）畫成「值 | •」的方塊，箭頭指向 next。上方的名字是指到這個節點的變數（head、cur），∅ 代表 next 是 None（C++ 是 nullptr）；名字下面直接接一個 ∅ 方塊，代表這個指標現在是 None / nullptr（例如 head 走過最後一個節點）；從最後一個節點繞回前面的線代表有環。很長的串列只畫前 6 個和後 2 個，中間寫「… N …」，但被變數指到的節點一定畫出來。"},
         {group: "視覺化圖的標記", term: "已釋放", tip: "C++ 的節點已經被 delete（或 free），但這個指標或 next 還指著原來的位置。再用它讀寫資料就是錯誤（dangling pointer）。"},
         {group: "視覺化圖的標記", term: "Blocked", tip: "牆壁（# 或 *），不能走。"},
         {group: "視覺化圖的標記", term: "In queue", tip: "現在在 queue、stack 或 priority_queue 裡的節點（虛線外圈）。圖的左邊或上方會依序列出整個佇列，第一個最先被取出。"},

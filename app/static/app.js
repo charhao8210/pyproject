@@ -597,7 +597,8 @@ function renderChooserSlots() {
         // Only a name the user picked is kept; a pre-fill made before the candidates arrived
         // (「不用」 for want of any) is guessed again.
         const kept = state.choice.picked?.[slot] && options.some((option) => option.value === variables[slot]);
-        const guess = (optional ? state.likely[slot] || [] : names).find((name) => !taken.has(name));
+        // `dist = {0: 0}` with `v not in dist` records both the visits and the distances.
+        const guess = (optional ? state.likely[slot] || [] : names).find((name) => !taken.has(name) || (slot === "distance" && name === variables.visited));
         select.value = kept ? variables[slot] : guess ?? options[options.length - 1].value;
         variables[slot] = select.value;
         if (select.value) taken.add(select.value);

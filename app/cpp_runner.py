@@ -64,6 +64,7 @@ TABLE_MARKER = "@rows"
 HEAP_MARKER = "@heap"
 CHAR_TABLE_MARKER = "@chars"
 LIST_MARKER = "@list"
+HOME_MARKER = "@home"
 # Printed instead of a global that no line has touched since the previous stop.
 SAME_VALUE = "@same"
 MAX_VALUE_ITEMS = 50
@@ -726,17 +727,22 @@ def _extraction_plan(
     code_lines = code.split("\n")
     aliasing_lines = _aliasing_function_lines(code, model)
     alias_names = _alias_variables(code)
+    # Arrays a pointer parameter (`int a[]`) can point into, each with a number of its own.
+    containers = [spec for spec in model.vectors if spec.kind != "home"]
+    homes: list[ValueSpec] = []
+    if any(_is_pointer(spec) for spec in containers):
+        homes = [spec for spec in (*model.vectors, *discovery.global_specs) if spec.kind == "home" or (spec in discovery.global_specs and spec.kind in {"array", "matrix"})]
     # Local containers are cached the same way, plus their address: another call of the
     # function (recursion, a sibling call) holds a different object under the same name.
     # Parameters, range-for variables, and references are always re-read: they can name a
     # different object at the same address, or one written under another name.
     local_cached = {
         spec.name
-        for spec in model.vectors
+        for spec in containers
         if _cacheable_local(spec, code_lines, alias_names)
     } - {
         spec.name
-        for spec in model.vectors
+        for spec in containers
         if not _cacheable_local(spec, code_lines, alias_names)
     }
     cached = [
@@ -747,13 +753,17 @@ def _extraction_plan(
         *(f"set {flag} = 1" for flag in cached),
         *(f"set {flag.replace('dirty_', 'wsp_')} = 0" for flag in cached),
         *(f"set $pv_laddr_{name} = 0" for name in sorted(local_cached)),
+        *(
+            command for number, spec in enumerate(homes)
+            for command in (_home_commands(number, spec.name) if spec.kind != "home" else _home_commands(number, None))
+        ),
     ]
     # Once a loop line stops being traced (`MAX_LOOP_LINE_STOPS`), its writes mark nothing,
     # so every stop after that reads every cached value again (`_run_trace`).
     plan[-1] = [f"set {flag} = 1" for flag in cached]
     # `m[k]` inserts into a map, so only these containers are read by a subscript.
-    subscript_reads = {spec.name for spec in (*discovery.global_specs, *model.vectors) if spec.kind in INDEXED_KINDS} - {
-        spec.name for spec in (*discovery.global_specs, *model.vectors) if spec.kind not in INDEXED_KINDS
+    subscript_reads = {spec.name for spec in (*discovery.global_specs, *containers) if spec.kind in INDEXED_KINDS} - {
+        spec.name for spec in (*discovery.global_specs, *containers) if spec.kind not in INDEXED_KINDS
     }
     # Functions and lambdas a statement can call (or hand to `sort`); an `operator<` can be
     # entered from any container call, so then every writing statement counts.
@@ -839,6 +849,12 @@ def _extraction_plan(
                 visible[spec.name] = spec
         commands: list[str] = []
         for spec in visible.values():
+            if spec.kind == "home":
+                if spec in homes:
+                    commands.extend(_home_commands(homes.index(spec), spec.name))
+                continue
+            if _is_pointer(spec):
+                commands.extend(_length_commands(spec.name, [home.name for home in homes]))
             commands.extend(
                 _value_commands(
                     VECTOR_MARKER,
@@ -855,6 +871,43 @@ def _extraction_plan(
         # Marking runs after extraction: the line itself executes after this stop.
         plan[key] = commands + plan.get(key, [])
     return plan
+
+
+def _is_pointer(spec: ValueSpec) -> bool:
+    """`int a[]`, `int *a`, `int g[][5]` parameters: only an address, without a length."""
+    return spec.parameter and spec.kind in {"array", "matrix"}
+
+
+def _home_commands(number: int, name: str | None) -> list[str]:
+    """Record where the array `name` is, and at which stop it was last in scope."""
+    return [
+        f"set $pv_base_{number} = {f'(long long) &{name}' if name else 0}",
+        f"set $pv_size_{number} = {f'(long long) sizeof({name})' if name else 0}",
+        f"set $pv_seen_{number} = $pv_steps",
+    ]
+
+
+def _length_commands(name: str, homes: list[str]) -> list[str]:
+    """Set `$pv_rest` to the entries from pointer `name` to the end of the array it points into, 0
+    when it is none the trace has seen, and print that array's name (`@home <pointer> <array>`).
+    A call that returned leaves its arrays' addresses to later ones, so the array seen last counts:
+    the caller stopped right before this call."""
+    return [
+        "set $pv_rest = 0",
+        "set $pv_last = -1",
+        f"set $pv_at = (long long) {name}",
+        *(
+            command
+            for number, home in enumerate(homes)
+            for command in (
+                f"if $pv_at >= $pv_base_{number} && $pv_at < $pv_base_{number} + $pv_size_{number} && $pv_seen_{number} > $pv_last",
+                f"set $pv_last = $pv_seen_{number}",
+                f"set $pv_rest = ($pv_base_{number} + $pv_size_{number} - $pv_at) / (long long) sizeof(*{name})",
+                f"echo {HOME_MARKER} {name} {home}\\n",
+                "end",
+            )
+        ),
+    ]
 
 
 def _mark_dirty(flag: str, sticky: bool = True) -> list[str]:
@@ -1216,10 +1269,14 @@ def _value_commands(marker: str, spec: ValueSpec, cached: bool = False, sticky: 
         )
     elif spec.kind == "string":
         commands.append(f"output (const char *) {name}._M_dataplus._M_p")
+    elif _is_pointer(spec):
+        # Nothing printed: the pointer itself, from `info args`, stays the value.
+        read = _native_array_commands if spec.kind == "array" else _native_matrix_commands
+        commands.extend(["if $pv_rest > 0", *read(name, spec, "$pv_rest"), "end"])
     elif spec.kind == "array":
-        commands.extend(_native_array_commands(name, spec))
+        commands.extend(_native_array_commands(name, spec, f"sizeof({name}) / sizeof({name}[0])"))
     elif spec.kind == "matrix":
-        commands.extend(_native_matrix_commands(name, spec))
+        commands.extend(_native_matrix_commands(name, spec, f"sizeof({name}) / sizeof(*{name})"))
     elif spec.kind in {"deque", "queue", "stack"}:
         storage = name if spec.kind == "deque" else f"{name}.c"
         commands.extend(_deque_commands(storage, spec.kind, MAX_VALUE_ITEMS))
@@ -1254,11 +1311,11 @@ def _value_commands(marker: str, spec: ValueSpec, cached: bool = False, sticky: 
     return [f"echo {marker}{name}\\n", *commands, f"echo \\n{VECTOR_END_MARKER}\\n"]
 
 
-def _native_array_commands(name: str, spec: ValueSpec) -> list[str]:
+def _native_array_commands(name: str, spec: ValueSpec, total: str) -> list[str]:
     # Print a bounded slice: `output name` would load the whole array, and GDB
     # refuses values larger than max-value-size (64 KiB) with a fatal error.
     commands = [
-        f"set $pv_total = sizeof({name}) / sizeof({name}[0])",
+        f"set $pv_total = {total}",
         f"set $pv_len = $pv_total > {MAX_VALUE_ITEMS} ? {MAX_VALUE_ITEMS} : $pv_total",
         f"output *&{name}[0]@$pv_len",
     ]
@@ -1273,7 +1330,7 @@ def _native_array_commands(name: str, spec: ValueSpec) -> list[str]:
                 # A native helper from the prelude finds the last nonzero byte, so the UI
                 # can say the unread rest is all zero without GDB reading every element.
                 f"if $pv_total > {MAX_VALUE_ITEMS}",
-                f"set $pv_used = pvdbg_used_bytes((const unsigned char *) &{name}[0], sizeof({name}))",
+                f"set $pv_used = pvdbg_used_bytes((const unsigned char *) &{name}[0], $pv_total * sizeof({name}[0]))",
                 f'printf "\\n{TAIL_MARKER} %d %d", ($pv_used + sizeof({name}[0]) - 1) / sizeof({name}[0]), $pv_total',
                 "end",
             ]
@@ -1436,7 +1493,7 @@ def _deque_commands(expression: str, label: str, limit: int) -> list[str]:
     ]
 
 
-def _native_matrix_commands(name: str, spec: ValueSpec) -> list[str]:
+def _native_matrix_commands(name: str, spec: ValueSpec, rows: str) -> list[str]:
     # Character rows are printed as codes (`output/d`), not C strings: a 1-indexed grid
     # leaves a[i][0] == '\0', and string printing would stop there and show every row empty.
     # GDB loads a whole row for `name[0]` or `name[row][0]` (even inside sizeof), and a
@@ -1444,7 +1501,7 @@ def _native_matrix_commands(name: str, spec: ValueSpec) -> list[str]:
     # therefore reached by pointer arithmetic from &name[0][0], which reads nothing.
     text = spec.element == "text"
     return [
-        f"set $pv_rows_total = sizeof({name}) / sizeof(*{name})",
+        f"set $pv_rows_total = {rows}",
         f"set $pv_rows = $pv_rows_total > {MAX_TABLE_ROWS} ? {MAX_TABLE_ROWS} : $pv_rows_total",
         f"set $pv_total = &{name}[1][0] - &{name}[0][0]",
         f"set $pv_len = $pv_total > {MAX_TABLE_COLUMNS} ? {MAX_TABLE_COLUMNS} : $pv_total",
@@ -1772,6 +1829,11 @@ def _parse_step_block(
                 declared = model.declared_type(name, line, is_global)
                 if declared:
                     scope[name] = {**value, "c_type": declared}
+    # `int arr[]` pointing into `nums` of a caller: the same array under two names.
+    homes: dict[str, str] = {}
+    for parameter, home in dict(re.findall(rf"^{HOME_MARKER} (\w+) (\w+)", locals_text, re.MULTILINE)).items():
+        if home != parameter:
+            homes.setdefault(home, parameter)
     returned = _parse_marked_values(header, RETURN_MARKER).get("value")
     address = re.match(r"\s*(-?\d+)\s", stack_text)
     return {
@@ -1787,6 +1849,7 @@ def _parse_step_block(
         "frame_address": int(address.group(1)) if address else None,
         "whole_stack": len(re.findall(r"^#\d", stack_text, re.MULTILINE)) < MAX_STACK_FRAMES,
         "stdout": stdout,
+        **({"homes": homes} if homes else {}),
         **({"repeat": True} if repeat else {}),
         **({"capped": True} if capped else {}),
     }

@@ -3,7 +3,8 @@
 Approved layout (2026-11-11): every variable pointing at a node is labelled above it (and kept
 out of Variables), `∅` ends a list, a cycle draws a line back, a long list shows its first 6
 and last 2 nodes with `… N …` between them, and nodes a variable points at are always drawn.
-A node is an object of the program's own class with a `next` field; the box shows its value
+A node is an object of the program's own class with a link field (`next`, `nxt`, `link`, …;
+`link_field`); the box shows its value
 field (val/value/data/key). Built from the step's serialized values, which keep each node's
 `object_id`, so shared and circular nodes stay one node.
 """
@@ -15,7 +16,8 @@ from typing import Any, Iterable
 
 from .containers import QUEUE_HEAD, QUEUE_TAIL, entry_text
 
-LINK_FIELD = "next"
+# What programs call the field that points at the next node, without case and underscores.
+LINK_NAMES = ("next", "nxt", "nex", "link", "nextnode", "nextptr", "succ")
 VALUE_FIELDS = ("val", "value", "data", "key")
 # The value of a pointer to a node the program has deleted (`cpp_runner._serialize_list`).
 FREED_NODE = {"type": "object", "class_name": "freed node", "value": "已釋放"}
@@ -37,13 +39,25 @@ def _fields(node: dict[str, Any]) -> dict[str, Any]:
     return {entry["key"].get("value"): entry["value"] for entry in node.get("entries", []) if isinstance(entry.get("key"), dict)}
 
 
+def link_field(names: Iterable[Any]) -> str | None:
+    """Which of an object's fields points at the next node, None when none is named for it."""
+    plain = {name.lower().replace("_", ""): name for name in names if isinstance(name, str)}
+    return next((plain[name] for name in LINK_NAMES if name in plain), None)
+
+
+def _link(node: dict[str, Any]) -> Any:
+    fields = _fields(node)
+    return fields.get(link_field(fields))
+
+
 def _is_node(value: Any) -> bool:
     # A node past the serializer's limit has no fields: the chain before it ends in `more`.
     return (
         isinstance(value, dict)
         and value.get("type") == "dict"
         and value.get("class_name") not in (None, "dict")
-        and LINK_FIELD in _fields(value)
+        # A web page's `link = "http…"` is no pointer.
+        and (_link(value) or {}).get("type") not in {None, "int", "float", "str", "bool"}
     )
 
 
@@ -53,7 +67,7 @@ def _node_text(node: dict[str, Any], language: str) -> str:
         return "…"
     name = next((field for field in VALUE_FIELDS if field in fields), None)
     if name is None:
-        name = next((field for field in fields if field not in (LINK_FIELD, "prev")), None)
+        name = next((field for field in fields if field not in (link_field(fields), "prev")), None)
     value = fields.get(name) if name is not None else None
     if isinstance(value, dict) and value.get("type") in {"none", "bool", "int", "float", "str"}:
         return entry_text(value.get("value"), language)
@@ -119,7 +133,7 @@ def linked_list_model(
         return {"renderer": "linked_list", "ready": False}
     following: dict[Any, Any] = {}
     for object_id, node in nodes.items():
-        link = _fields(node).get(LINK_FIELD)
+        link = _link(node)
         if not isinstance(link, dict) or link.get("type") == "none":
             following[object_id] = None
         elif link.get("object_id") in nodes:
