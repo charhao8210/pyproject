@@ -10,6 +10,8 @@ MAX_TREE_NODES = 400
 MAX_LABEL_LENGTH = 48
 # A list argument or return value shows this many entries, then `…`.
 MAX_LABEL_ITEMS = 8
+# `S::` of a member function's name.
+_CPP_CLASS = re.compile(r"^(?:\w+(?:<[^()]*>)?::)+")
 _CPP_CHAR_VALUE = re.compile(r"-?\d+ ('(?:\\.|[^'\\])*')")
 
 
@@ -159,10 +161,14 @@ def _call_label(
     if function == "<module>":
         return function, function, []
     if language == "cpp":
+        function = _CPP_CLASS.sub("", function)
         arguments = _CPP_CHAR_VALUE.sub(r"\1", str(frame.get("args") or ""))
+        # GDB writes a container argument as `...` or `std::vector of length 3`; the step has read it.
+        read = {name: value for name, value in (step.get("locals") or {}).items() if is_top and value.get("type") in {"list", "tuple", "set", "str"}}
         pairs = [
-            (name, value)
+            (name, _format_value(read[name], language) if name in read and value[:1] not in "\"'" else value)
             for name, value in re.findall(r"([A-Za-z_]\w*)=((?:'(?:\\.|[^'\\])*'|[^,])*)", arguments)
+            if name != "this"
         ]
     elif is_top and step.get("event") == "call":
         # At a Python call event the frame's locals are exactly its parameters, in order.
@@ -179,7 +185,8 @@ def _format_value(value: Any, language: str = "python") -> str:
         return "?"
     kind = value.get("type")
     if kind == "str":
-        return repr(value.get("value", ""))
+        text = str(value.get("value", ""))
+        return repr(text) if language == "python" or len(text) == 1 else f'"{text}"'
     if kind == "bool":
         text = "True" if value.get("value") else "False"
         return text.lower() if language == "cpp" else text

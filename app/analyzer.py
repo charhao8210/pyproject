@@ -6,9 +6,12 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, Callable, Iterable
 
-from .chooser import CHOICES, neighbour_loops as _neighbour_loops
-from .containers import container_kinds, container_model, queue_companion
-from .linked_list import linked_list_model, pointer_targets
+from .cpp_outline import cpp_outline
+from .chooser import CHOICES, membership_names, neighbour_loops as _neighbour_loops, table_uses
+from .containers import (
+    Entries, arranged, container_kinds, container_model, container_windows, entries_in_use, queue_companion,
+)
+from .linked_list import link_field, linked_list_model, pointer_targets
 from .loops import loop_jumps, loop_ranges
 from .recursion import build_recursion_tree
 from .serializer import MAX_ITEMS
@@ -45,6 +48,17 @@ class AlgorithmProfile:
     neighbour_loops: tuple[tuple[str, str], ...] = ()
     # Wall characters a visited table marks somewhere in the trace: land, not walls (`_land_characters`).
     land: frozenset[str] = frozenset()
+    # (list of lists, "neighbours" / "matrix" / "table"): how the code reads it (`chooser.table_uses`).
+    table_uses: tuple[tuple[str, str], ...] = ()
+    # (grid, value) for the numbers a number maze blocks the search with (`_number_walls`).
+    number_walls: tuple[tuple[str, int], ...] = ()
+    # Names tested with `in`: a dict's keys are then what was reached (`dist = {0: 0}`).
+    membership: frozenset[str] = frozenset()
+    # (queue, row variable, column variable) for every `r, c = q.popleft()` (`_popped_cells`).
+    popped_cells: tuple[tuple[str, str, str], ...] = ()
+    # How many vertices a list graph has: None goes by the `n` in scope (C++, whose arrays have a
+    # fixed size), 0 means every row of a Python list, else the one value `n` has in the trace.
+    vertex_count: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -136,8 +150,13 @@ def analyze_execution(
     picked instead of guessed, and a picked variable without data says so (`missing`).
     `final_stdout` is the whole output when the last step stops before its line runs (C++)."""
     decoded: dict[int, Any] = {}
+    homes = [step.pop("homes", {}) for step in steps]
     scopes = [_decode_scope(step, decoded) for step in steps]
-    shapes = _runtime_shapes(scopes, _edge_id_lists(source))
+    cell_subscripts = _cell_subscripts(source)
+    _mark_words(scopes, {grid for grid, _, _ in cell_subscripts})
+    edge_ids = _edge_id_lists(source)
+    uses = {name: use for name, use in table_uses(source, language).items() if name not in edge_ids}
+    shapes = _runtime_shapes(scopes, edge_ids, uses, {grid for grid, _, _ in cell_subscripts})
     if language == "cpp":
         profile = _classify_cpp(source, shapes)
     else:
@@ -149,26 +168,36 @@ def analyze_execution(
     profile = replace(
         profile,
         subscripts=_subscripts(source),
-        cell_subscripts=_cell_subscripts(source),
+        cell_subscripts=cell_subscripts,
         neighbour_loops=_neighbour_loops(source),
+        table_uses=tuple(uses.items()),
+        membership=membership_names(source, language),
+        popped_cells=_popped_cells(source) if language == "python" else _cpp_popped_cells(source),
+        vertex_count=_vertex_count(scopes) if language == "python" else None,
     )
     kinds = container_kinds(source, language)
     if kinds and profile.renderer in {"array", "execution"}:
         # A program built around a stack or queue draws it, not its arrays.
         name, kind = next(iter(kinds.items()))
-        profile = AlgorithmProfile(kind, kind.capitalize(), kind, 0.9, (f"push/pop on {name}",), (name,))
+        profile = replace(profile, kind=kind, name=kind.capitalize(), renderer=kind, confidence=0.9, evidence=(f"push/pop on {name}",), focus=(name,))
 
     # Every view the user can pick is computed up front, so switching views needs no re-run.
-    catalog = _view_catalog(scopes, steps, set(extra_views), kinds)
+    catalog = _view_catalog(scopes, steps, set(extra_views), kinds, uses)
     linked = next((view["variable"] for view in catalog if view["renderer"] == "linked_list"), None)
     if linked and profile.renderer in {"array", "execution"}:
-        profile = AlgorithmProfile("linked_list", "Linked list", "linked_list", 0.9, (f"nodes linked by next from {linked}",), (linked,))
+        profile = replace(profile, kind="linked_list", name="Linked list", renderer="linked_list", confidence=0.9, evidence=(f"nodes linked by next from {linked}",), focus=(linked,))
     chosen = choice if choice and choice.get("algorithm") in CHOICES and choice["algorithm"] != "other" else None
     usage = variable_usage(source, language, steps, scopes)
     # A linked list reads its pointers, `l.head` included, from the serialized step itself.
     fields = [name for name in (chosen or {}).get("variables", {}).values() if "." in name and chosen["algorithm"] != "linked_list"]
+    windows = container_windows(source, language)
+    # The `top` that says how much of `s.items` is in use is a field of `s` too.
+    fields += [
+        f"{name.rpartition('.')[0]}.{index[5:]}" for name in fields if (window := windows.get(f"self.{name.rpartition('.')[2]}"))
+        for index in (window.start, window.end) if index and index.startswith("self.")
+    ]
     renamed = _add_fields(fields, steps, scopes)
-    plan = _choice_plan(chosen, scopes, catalog) if chosen else None
+    plan = _choice_plan(chosen, scopes, catalog, uses) if chosen else None
     if plan and chosen["algorithm"] == "sorting" and plan["renderer"] == "array":
         # Merge sort that returns new lists: the picked array never changes, the merge happens
         # in `result` (user's choice 2026-11-23, mockup merge-mock.png option A).
@@ -185,6 +214,22 @@ def analyze_execution(
         profile = replace(profile, list_pointers=tuple(sorted(pointers)))
     # Once an algorithm is picked, the View picker's grids and graphs mark only picked variables too.
     view_picks = {key: plan.get(key, "") for key in ("visited", "distance", "frontier", "current")} if plan else None
+    if profile.kind in {"bfs", "dfs", "grid_traversal"}:
+        profile = replace(profile, number_walls=_number_walls(source, language, scopes))
+    # Stacks and queues whose entries in use are not the whole list from first to last.
+    roles = {**{name: window.kind for name, window in windows.items() if name.lower() in FRONTIER_NAMES}, **kinds}
+    if plan and plan["renderer"] in {"stack", "queue"}:
+        roles[plan["name"]] = plan["renderer"]
+    elif plan and plan["companion"]:
+        roles[plan["companion"][1]] = plan["companion"][0]
+    in_use = arranged(source, language, roles, windows)
+    held_scopes = []
+    indexes: dict[str, Any] = {}  # each `top` / `head` as last seen, for a call that cannot see it
+    for scope in scopes:
+        indexes.update({name: scope[name] for window in in_use.values() if window for name in (window.start, window.end) if name in scope})
+        entries = {name: entries_in_use(scope[name], window, indexes) for name, window in in_use.items() if name in scope}
+        held_scopes.append({**scope, **entries} if entries else scope)
+    drawn_names = _names_in_scope(plan["name"], homes, scopes) if plan else []
     source_lines = source.split("\n")
     recursion_tree, recursion_steps = (
         build_recursion_tree(steps, language)
@@ -211,6 +256,8 @@ def analyze_execution(
     spells_infinity = bool(_INFINITY_SPELLINGS.search(source))
     frames = _frame_keys(steps, recursion_steps)
     for index, (step, scope) in enumerate(zip(steps, scopes)):
+        # The array views show the whole list (`scope`), every other view what its container holds.
+        held = held_scopes[index]
         # A function's local seen in another call (merge sort's `a` after a return) is another object.
         other_frame = index > 0 and frames[index] != frames[index - 1]
         step["usage"] = usage[index]
@@ -221,9 +268,11 @@ def analyze_execution(
             line_text = line_text.replace(inside, name)
         if plan:
             recursion_state = recursion_steps[index] if recursion_steps else None
-            automatic = _chosen_model(plan, profile, scope, step, recursion_state, language, extents, line_text)
+            # The merge view keeps its last merge in `plan`, so only another name gets a copy.
+            drawn = plan if drawn_names[index] == plan["name"] else {**plan, "name": drawn_names[index]}
+            automatic = _chosen_model(drawn, profile, _shown_scope(plan["renderer"], scope, held), step, recursion_state, language, extents, line_text)
         else:
-            automatic = _visualization_for(profile, scope, step, extents, line_text, language)
+            automatic = _visualization_for(profile, _shown_scope(profile.renderer, scope, held), step, extents, line_text, language)
         if not plan and profile.renderer == "call_tree" and recursion_steps and recursion_tree and recursion_tree["nodes"]:
             # A function calling itself reads best as its recursion tree: every call with its
             # arguments (`fib(4)`, `fib(3)`) and returned value, not a chain of bare `fib()`.
@@ -232,19 +281,21 @@ def analyze_execution(
         ending = step.get("event") == "return" and not other_frame
         visualization = _carry(AUTO_VIEW, automatic, last_ready, step, ending and previous.get(AUTO_VIEW))
         previous_scope = scopes[index - 1] if index else None
-        _mark_writes(visualization, previous.get(AUTO_VIEW), scope, previous_scope, _moved_local(visualization, step, steps[index - 1], other_frame))
-        _mark_line_reads(visualization, step, scope, source_lines, language)
+        previous_held = held_scopes[index - 1] if index else None
+        _mark_writes(visualization, previous.get(AUTO_VIEW), held, previous_held, _moved_local(visualization, step, steps[index - 1], other_frame))
+        _mark_line_reads(visualization, step, held, source_lines, language)
         _mark_infinite(visualization, sentinels, spells_infinity)
         _mark_sorting(visualization, step)
         if visualization.get("renderer") in {"graph", "grid"} and visualization.get("ready") and not visualization.get("carried"):
             # BFS: Auto draws the queue above the graph or grid (the user's layout).
             companion = (
-                _chosen_companion(plan, scope, line_text, language)
+                _chosen_companion(plan, held, line_text, language)
                 if plan
-                else queue_companion(visualization, scope, kinds, line_text, language)
+                else queue_companion(visualization, held, kinds, line_text, language)
             )
             if companion is not None:
-                _mark_writes(companion, (previous.get(AUTO_VIEW) or {}).get("container"), scope, previous_scope, _moved_local(companion, step, steps[index - 1], other_frame))
+                _mark_writes(companion, (previous.get(AUTO_VIEW) or {}).get("container"), held, previous_held, _moved_local(companion, step, steps[index - 1], other_frame))
+                _mark_line_reads(companion, step, held, source_lines, language)
                 visualization = {**visualization, "container": companion, "uses": _unique_names([*visualization.get("uses", []), companion["name"]])}
         previous[AUTO_VIEW] = visualization
         step["visualization"] = visualization
@@ -254,10 +305,11 @@ def analyze_execution(
             if view.get("pending"):
                 continue
             recursion_state = recursion_steps[index] if recursion_steps else None
-            model = _view_model(view, profile, scope, step, recursion_state, language, extents, line_text, view_picks)
+            shown = _shown_scope(view["renderer"], scope, held)
+            model = _view_model(view, profile, shown, step, recursion_state, language, extents, line_text, view_picks)
             model = _carry(view["id"], model, last_ready, step, ending and previous.get(view["id"]))
-            _mark_writes(model, previous.get(view["id"]), scope, previous_scope, _moved_local(model, step, steps[index - 1], other_frame))
-            _mark_line_reads(model, step, scope, source_lines, language)
+            _mark_writes(model, previous.get(view["id"]), shown, previous_scope if shown is scope else previous_held, _moved_local(model, step, steps[index - 1], other_frame))
+            _mark_line_reads(model, step, shown, source_lines, language)
             _mark_infinite(model, sentinels, spells_infinity)
             _mark_sorting(model, step)
             previous[view["id"]] = model
@@ -311,6 +363,104 @@ def analyze_execution(
     if language == "cpp":
         result["method"] = "C++ source and runtime-state heuristics"
     return result
+
+
+def _mark_words(scopes: list[dict[str, Any]], tables: set[str]) -> None:
+    """Turn every list of strings that ends up with rows of different lengths into `_Words`, from
+    its first step on: `["pear", "", ""]` alone looks like a map being read. `tables`: names read
+    cell by cell (`cin >> a[i][j]`), whose last row can still be short when the trace ends."""
+    last = {
+        name: value for scope in scopes for name, value in scope.items()
+        if type(value) is list and value and isinstance(value[0], str) and any(value) and all(isinstance(row, str) for row in value)
+    }
+    words = {
+        name for name, value in last.items()
+        if len({len(row) for row in _used_rows(value) if row}) > 1 and not (name in tables and _being_read(value))
+    }
+    for scope in scopes:
+        for name in words & scope.keys():
+            if type(scope[name]) is list:
+                scope[name] = _Words(scope[name])
+
+
+def _names_in_scope(name: str, homes: list[dict[str, str]], scopes: list[dict[str, Any]]) -> list[str]:
+    """The name of a picked C++ array at every step: `nums` of `main` is `arr` inside
+    `bubble(int arr[], int n)`, and a picked `arr` is `nums` outside, when it is always that one."""
+    owners = {home for links in homes for home, parameter in links.items() if parameter == name}
+    other = owners.pop() if len(owners) == 1 else None
+    return [
+        name if name in scope else next((known for known in (links.get(name), other) if known in scope), name)
+        for links, scope in zip(homes, scopes)
+    ]
+
+
+def _shown_scope(renderer: str, scope: dict[str, Any], held: dict[str, Any]) -> dict[str, Any]:
+    return scope if renderer in {"array", "cells", "merge"} else held
+
+
+def _vertex_count(scopes: list[dict[str, Any]]) -> int:
+    """The `n` of a Python program, 0 without one: `for n in g[u]` makes it a vertex, no count."""
+    counts = {scope["n"] for scope in scopes if _is_index(scope.get("n"))}
+    return counts.pop() if len(counts) == 1 else 0
+
+
+def _number_walls(source: str, language: str, scopes: list[dict[str, Any]]) -> tuple[tuple[str, int], ...]:
+    """The number a search does not walk on, per number maze, from the condition that lets it move:
+    `g[nx][ny] == 0 and …` (then the other number is the wall) or `if g[nx][ny] == 1: continue`.
+
+    A maze the search writes to (sinking islands) has none, and neither has one with several
+    numbers left over: which of them block is not known.
+    """
+    tree = ast.parse(source) if language == "python" else cpp_outline(source)
+    open_values: dict[str, set[int]] = {}
+    walls: dict[str, set[int]] = {}
+    changed: set[str] = set()
+
+    def cell_of(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Subscript) and isinstance(node.value.value, ast.Name):
+            return node.value.value.id
+        return None
+
+    def visit(node: ast.AST, counters: frozenset[str]) -> None:
+        def scanned(cell: ast.Subscript) -> bool:
+            """`g[i][j]` with both indexes counting: the maze is being read or searched for a start."""
+            return all(isinstance(index, ast.Name) and index.id in counters for index in (cell.slice, cell.value.slice))
+
+        if isinstance(node, ast.FunctionDef):
+            counters = frozenset()
+        if isinstance(node, ast.For) and isinstance(node.iter, ast.Call) and getattr(node.iter.func, "id", "") in {"range", "enumerate"}:
+            target = node.target.elts[0] if isinstance(node.target, ast.Tuple) else node.target
+            counters |= {getattr(target, "id", "")}
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and cell_of(node) and not scanned(node):
+            changed.add(cell_of(node))
+        if isinstance(node, ast.If):
+            leaves = len(node.body) == 1 and (
+                isinstance(node.body[0], ast.Continue)
+                or isinstance(node.body[0], ast.Return) and getattr(node.body[0].value, "value", node.body[0].value) in (None, False, 0)
+            )
+            joined = isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.Or if leaves else ast.And)
+            for test in node.test.values if joined else [node.test]:
+                equal, cell, number = True, test, None
+                if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], (ast.Eq, ast.NotEq)):
+                    equal, cell, number = isinstance(test.ops[0], ast.Eq), test.left, getattr(test.comparators[0], "value", None)
+                elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                    cell, number = test.operand, 0
+                elif cell_of(test):
+                    equal, number = False, 0
+                if cell_of(cell) and type(number) is int and not scanned(cell):
+                    (open_values if equal != leaves else walls).setdefault(cell_of(cell), set()).add(number)
+        for child in ast.iter_child_nodes(node):
+            visit(child, counters)
+
+    visit(tree, frozenset())
+    found = []
+    for name in (open_values.keys() | walls.keys()) - changed:
+        grids = {id(scope[name]): scope[name] for scope in scopes if _is_grid(scope.get(name))}
+        numbers = {cell for grid in grids.values() for row in grid for cell in row if _is_index(cell)}
+        left = numbers - open_values.get(name, set())
+        blocked = walls.get(name) or (left if len(left) == 1 else set())
+        found += [(name, number) for number in sorted(blocked)]
+    return tuple(found)
 
 
 def _add_fields(names: list[str], steps: list[dict[str, Any]], scopes: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -417,11 +567,13 @@ def _mark_line_reads(
         for row in model.get("rows", []):
             _mark_line_reads(row, step, scope, source_lines, language)
         return
-    if renderer not in {"graph", "array", "cells"} or not model.get("ready"):
+    values = scope.get(model.get("name"))
+    # `st[top]`, `q[head]`: the index variable says which entry of the container the line reads.
+    first = values.offset if isinstance(values, Entries) else None
+    if renderer not in {"graph", "array", "cells"} and first is None or not model.get("ready"):
         return
     subscripts = _line_subscripts(_line_text(step, source_lines, language), language)
     if renderer != "graph":
-        values = scope.get(model.get("name"))
         reading = set()
         for name, _, node, write, _ in subscripts:
             if model.get("carried") or name != model.get("name") or write == "=" or not isinstance(values, (list, str)):
@@ -431,7 +583,8 @@ def _mark_line_reads(
                 # Only a literal `a[-1]` counts from the end: in `while j >= 0 and a[j] > key`
                 # j = -1 means the entry is not read at all.
                 index += getattr(values, "total", None) or len(values)
-            if index is not None and 0 <= index < len(model.get("values") or []):
+            index = index - (first or 0) if index is not None else -1
+            if 0 <= index < len(model.get("values") or []):
                 reading.add(index)
         model["reading"] = sorted(reading)
         return
@@ -648,6 +801,12 @@ def _subscripts(source: str) -> frozenset[tuple[str, str]]:
 
 
 _CELL_SUBSCRIPT = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s*\]\s*\[\s*([A-Za-z_]\w*)\s*\]")
+# `r, c = q.popleft()`: the cell taken out of the queue, often only used as `r + dr`.
+_CELL_POP = re.compile(
+    r"(?:^|[:;])[ \t]*\(?[ \t]*([A-Za-z_]\w*)[ \t]*,[ \t]*([A-Za-z_]\w*)[ \t]*\)?[ \t]*=[ \t]*([A-Za-z_]\w*)"
+    r"(?:\.(?:popleft\(\)|pop\((?:0|-1)?\))|\[\w+\])[ \t]*(?=$|[;#])",
+    re.MULTILINE,
+)
 
 
 def _cell_subscripts(source: str) -> tuple[tuple[str, str, str], ...]:
@@ -655,13 +814,47 @@ def _cell_subscripts(source: str) -> tuple[tuple[str, str, str], ...]:
     return tuple(dict.fromkeys(match.groups() for match in _CELL_SUBSCRIPT.finditer(source)))
 
 
+def _popped_cells(source: str) -> tuple[tuple[str, str, str], ...]:
+    """`(q, r, c)` for each `r, c = q.popleft()` or `r, c = q[head]`."""
+    return tuple(dict.fromkeys((match.group(3), match.group(1), match.group(2)) for match in _CELL_POP.finditer(source)))
+
+
+def _cpp_popped_cells(source: str) -> tuple[tuple[str, str, str], ...]:
+    """`(q, x, y)` for `auto [x, y] = q.front()`, and for `x = p.first, y = p.second` with p the front."""
+    fronts: dict[str, str] = {}  # `p` of `pair<int, int> p = q.front()` → q
+    firsts: dict[str, str] = {}
+    cells = []
+
+    def queue_of(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"front", "top", "back"}:
+            return getattr(node.func.value, "id", None)
+        return fronts.get(getattr(node, "id", ""))
+
+    assignments = [node for node in ast.walk(cpp_outline(source)) if isinstance(node, ast.Assign)]
+    for node in sorted(assignments, key=lambda node: node.lineno):
+        target, value = node.targets[0], node.value
+        if isinstance(target, ast.Tuple) and len(target.elts) == 2 and queue_of(value):
+            cells.append((queue_of(value), *(getattr(name, "id", "") for name in target.elts)))
+        elif isinstance(target, ast.Name) and isinstance(value, ast.Attribute) and (queue := queue_of(value.value)):
+            if value.attr == "first":
+                firsts[queue] = target.id
+            elif value.attr == "second" and queue in firsts:
+                cells.append((queue, firsts[queue], target.id))
+        elif isinstance(target, ast.Name) and queue_of(value):
+            fronts[target.id] = queue_of(value)
+    return tuple(dict.fromkeys(cells))
+
 
 def _with_focus(profile: AlgorithmProfile, source: str, language: str) -> AlgorithmProfile:
-    """Point a generic array profile at the array its loops write, not the input."""
-    generic = profile.name in GENERIC_ARRAY_PROFILES
-    if not generic:
+    """Point a generic array profile at the array its loops write, not the input. A Python table
+    program too: transposing `m` into `t` draws `t`."""
+    table = profile.kind == "matrix_processing" and language == "python"
+    if profile.name not in GENERIC_ARRAY_PROFILES and not table:
         return profile
     focus = _loop_written_arrays(source, language)
+    if table:
+        tables = {grid for grid, _, _ in _cell_subscripts(source)}
+        focus = tuple(name for name in focus if name in tables)
     if not focus:
         return profile
     return replace(profile, focus=focus)
@@ -686,7 +879,12 @@ def _loop_written_arrays(source: str, language: str) -> tuple[str, ...]:
     return tuple(sorted(depth_of, key=lambda name: -depth_of[name]))
 
 
-def _choice_plan(choice: dict[str, Any], scopes: list[dict[str, Any]], catalog: list[dict[str, Any]]) -> dict[str, Any]:
+def _choice_plan(
+    choice: dict[str, Any],
+    scopes: list[dict[str, Any]],
+    catalog: list[dict[str, Any]],
+    uses: dict[str, str],
+) -> dict[str, Any]:
     """What a picked algorithm draws: its main renderer and variable, the container drawn
     above a graph (BFS queue, DFS stack) and the per-vertex array (BFS distance)."""
     algorithm = choice["algorithm"]
@@ -694,7 +892,7 @@ def _choice_plan(choice: dict[str, Any], scopes: list[dict[str, Any]], catalog: 
     picked = {slot: str((choice.get("variables") or {}).get(slot) or "") for slot in slots}
     plan: dict[str, Any] = {
         "label": label,
-        "variables": [picked[slot] for slot in slots if picked[slot]],
+        "variables": _unique_names(picked[slot] for slot in slots),  # one dict may fill two slots
         "companion": None,
         "labels": None,
         # Graph algorithms: the arrays that tick visited cells and hold distances, and the
@@ -729,7 +927,7 @@ def _choice_plan(choice: dict[str, Any], scopes: list[dict[str, Any]], catalog: 
         has_tree = any(view["renderer"] == "recursion_tree" for view in catalog)
         return {**plan, "renderer": "recursion_tree", "name": "recursion" if has_tree else ""}
     name = picked["graph"]
-    adjacency = any(_is_adjacency(value, name) for value in values(name))
+    adjacency = any(_is_adjacency(value, name, uses.get(_last_part(name))) for value in values(name))
     renderer = "grid" if not adjacency and any(_is_grid(value) for value in values(name)) else "graph"
     if picked.get("queue"):
         plan["companion"] = ("queue", picked["queue"])
@@ -755,9 +953,9 @@ def _chosen_model(
         return {"renderer": renderer, "ready": False}
     picks = {key: plan.get(key, "") for key in ("visited", "distance", "frontier", "current")}
     if renderer == "graph":
-        return _graph_visualization(scope, name, plan["labels"], picks, dict(profile.reached_rules), profile.neighbour_loops)
+        return _graph_visualization(scope, name, plan["labels"], picks, dict(profile.reached_rules), profile.neighbour_loops, profile)
     if renderer == "grid":
-        model = _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts, profile.land)
+        model = _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts, profile.land, profile)
         if plan.get("plain") and model.get("ready"):
             # Characters being simulated, not a maze: `#` is a character, and cells carry indexes.
             model.update(walls=[], plain=True)
@@ -879,6 +1077,7 @@ def _view_catalog(
     steps: list[dict[str, Any]],
     requested: set[str] | None = None,
     kinds: dict[str, str] | None = None,
+    uses: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """List every (renderer, variable) pair whose data shape appears somewhere in the trace.
 
@@ -904,15 +1103,15 @@ def _view_catalog(
                 add("cells", name)
             if _numeric_array_projection(value) is not None:
                 add("array", name)
-            if _is_adjacency(value, name):
+            if _is_adjacency(value, name, (uses or {}).get(name)):
                 add("graph", name)
             if isinstance(value, list) and name in (kinds or {}):
                 add(kinds[name], name)
-            if isinstance(value, _ObjectFields) and "next" in value and found["linked_list"] in ([], ["self"]) and name != "self":
+            if _links_on(value) and found["linked_list"] in ([], ["self"]) and name != "self":
                 # One view draws every chain, labelled with all its pointer variables; it is named
                 # after the first real variable (`head`), `self` only when nothing else points.
                 found["linked_list"] = [name]
-            elif isinstance(value, _ObjectFields) and "next" in value and not found["linked_list"]:
+            elif _links_on(value) and not found["linked_list"]:
                 add("linked_list", name)
 
     catalog = []
@@ -930,6 +1129,17 @@ def _view_catalog(
     return catalog
 
 
+def _links_on(value: Any) -> bool:
+    """An object with a field that points at the next node, or at nothing yet."""
+    link = link_field(value) if isinstance(value, _ObjectFields) else None
+    return link is not None and not isinstance(value[link], (int, float, str))
+
+
+def _last_part(name: str) -> str:
+    """`s.items` -> `items`."""
+    return name.rpartition(".")[2]
+
+
 def _view_model(
     view: dict[str, Any],
     profile: AlgorithmProfile,
@@ -943,13 +1153,13 @@ def _view_model(
 ) -> dict[str, Any]:
     renderer, name = view["renderer"], view["variable"]
     if renderer == "grid":
-        return _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts, profile.land)
+        return _grid_visualization(scope, step, name, extents, dict(profile.reached_rules), picks, profile.cell_subscripts, profile.land, profile)
     if renderer == "array":
         return _array_visualization(scope, profile, name, extents)
     if renderer == "cells":
         return _cells_visualization(scope, profile, name, language, extents)
     if renderer == "graph":
-        return _graph_visualization(scope, name, None, picks, dict(profile.reached_rules), profile.neighbour_loops)
+        return _graph_visualization(scope, name, None, picks, dict(profile.reached_rules), profile.neighbour_loops, profile)
     if renderer in {"stack", "queue"}:
         return container_model(renderer, name, scope.get(name), line_text, language)
     if renderer == "linked_list":
@@ -1090,9 +1300,12 @@ def _mark_writes(
     old_raw = (previous_scope or {}).get(model["name"])
     # A string grows and shrinks like a list (`s += 'x'` is a push).
     if not (isinstance(raw, (list, str)) and isinstance(old_raw, (list, str)) and len(raw) != len(old_raw)) or model.get("truncated"):
-        model["written"] = [
+        changed = [
             index for index, value in enumerate(values) if index >= len(old_values) or old_values[index] != value
         ]
+        # `st[top] = x` fills the place `top += 1` just took: that is the push.
+        model["added" if isinstance(raw, Entries) else "written"] = changed
+        model.setdefault("written", [])
         return
     removed = front_removed(old_raw, raw)
     if removed or values[: len(old_values)] == old_values:
@@ -1376,7 +1589,13 @@ def _edge_id_lists(source: str) -> frozenset[str]:
     )
 
 
-def _runtime_shapes(scopes: list[dict[str, Any]], edge_id_lists: frozenset[str] = frozenset()) -> set[str]:
+def _runtime_shapes(
+    scopes: list[dict[str, Any]],
+    edge_id_lists: frozenset[str] = frozenset(),
+    uses: dict[str, str] | None = None,
+    tables: Iterable[str] = (),
+) -> set[str]:
+    """`tables`: names the code reads as `t[r][c]`, so a row of two is no (value, label) pair."""
     shapes: set[str] = set()
     for scope in scopes:
         for name, value in scope.items():
@@ -1388,12 +1607,12 @@ def _runtime_shapes(scopes: list[dict[str, Any]], edge_id_lists: frozenset[str] 
                     shapes.add("wide_matrix")
                 if name.lower() not in {"vis", "visited", "seen", "dp"}:
                     shapes.add("grid")
-            if _numeric_array_projection(value) is not None:
+            if _numeric_array_projection(value) is not None and not (name in tables and _is_grid(value)):
                 shapes.add("numeric_array")
-            if _is_adjacency(value, name) and name.lower() not in NOT_A_GRAPH_NAMES and name not in edge_id_lists:
+            if _is_adjacency(value, name, (uses or {}).get(name)) and name.lower() not in NOT_A_GRAPH_NAMES and name not in edge_id_lists:
                 shapes.add("graph")
-                # Rows of different lengths: a real adjacency list, not a numeric table.
-                if isinstance(value, list) and len({len(row) for row in value}) > 1:
+                # Rows of different lengths, or read as neighbours: a graph, not a numeric table.
+                if isinstance(value, list) and (len({len(row) for row in value}) > 1 or (uses or {}).get(name) in {"matrix", "neighbours"}):
                     shapes.add("adjacency_list")
         if shapes >= {"matrix", "wide_matrix", "grid", "numeric_array", "graph", "adjacency_list"}:
             break
@@ -1441,6 +1660,10 @@ class _SetItems(list):
 
     # `usage._changed_cells` marks new members, not positions, of an unordered container.
     unordered = True
+
+
+class _Words(list):
+    """Strings of different lengths (`pear`, `fig`): one cell each, never the rows of a map."""
 
 
 class _ObjectFields(dict):
@@ -1506,7 +1729,8 @@ def _decode_value(
             try:
                 decoded[key] = item
             except TypeError:
-                decoded[str(key)] = item
+                # `dist[(r, c)]`: a tuple is decoded as a list.
+                decoded[tuple(key) if isinstance(key, list) and all(_is_single_value(part) for part in key) else str(key)] = item
         return decoded
     return None
 
@@ -1520,11 +1744,11 @@ def _visualization_for(
     language: str = "cpp",
 ) -> dict[str, Any]:
     if profile.renderer == "grid":
-        return _grid_visualization(scope, step, None, extents, dict(profile.reached_rules), None, profile.cell_subscripts, profile.land)
+        return _grid_visualization(scope, step, None, extents, dict(profile.reached_rules), None, profile.cell_subscripts, profile.land, profile)
     if profile.renderer == "array":
         return _array_visualization(scope, profile, None, extents)
     if profile.renderer == "graph":
-        return _graph_visualization(scope, None, neighbour_loops=profile.neighbour_loops)
+        return _graph_visualization(scope, None, neighbour_loops=profile.neighbour_loops, profile=profile)
     if profile.renderer in {"stack", "queue"}:
         return container_model(profile.renderer, profile.focus[0], scope.get(profile.focus[0]), line_text, language)
     if profile.renderer == "linked_list":
@@ -1574,6 +1798,7 @@ def _grid_visualization(
     picks: dict[str, str] | None = None,
     cell_subscripts: tuple[tuple[str, str, str], ...] = (),
     land: frozenset[str] = frozenset(),
+    profile: AlgorithmProfile | None = None,
 ) -> dict[str, Any]:
     """`picks` (chosen before Run) names the visited table, the distance table written on
     the cells and the queue or stack in the frontier; then nothing is guessed by name.
@@ -1583,7 +1808,7 @@ def _grid_visualization(
         # A character map (the maze, the board) is the grid; tables beside it only mark it.
         grid_name, grid = _character_map(scope)
         if grid is None:
-            grid_name, grid = _find_grid(scope)
+            grid_name, grid = _find_grid(scope, profile.focus if profile and profile.kind == "matrix_processing" else ())
     else:
         value = scope.get(name)
         # A picked map half-way through `cin >> a[i][j]` has a short last row; draw it filling
@@ -1594,15 +1819,17 @@ def _grid_visualization(
         return {"renderer": "grid", "ready": False}
     rows = _normalize_grid(_used_rows(grid))
     names = [grid_name]
-    walls = _wall_cells(rows, land)
+    blocked = {number for maze, number in (profile.number_walls if profile else ()) if maze == grid_name}
+    walls = _wall_cells(rows, land, blocked)
     # A character map (`a`) and a number table (`dp`) are drawn as one grid: the map
     # while the table is still all zero (the input is being read), then the table's
     # numbers with the map's walls kept in place.
     pair = _map_and_table(scope) if picks is None else _picked_table(scope, grid_name, grid, picks.get("distance"))
     if pair is not None:
         (map_name, map_rows), (table_name, table_rows) = pair
-        walls = _wall_cells(map_rows, land)
-        filled = any(_has_content(cell) for row in table_rows for cell in row)
+        walls = _wall_cells(map_rows, land, blocked)
+        # A dict of distances has an entry only for the cells reached, the start's 0 included.
+        filled = isinstance(scope.get(table_name), dict) or any(_has_content(cell) for row in table_rows for cell in row)
         height = max(len(map_rows), len(table_rows))
         width = max((len(row) for row in [*map_rows, *table_rows]), default=0)
         rows = [
@@ -1650,7 +1877,9 @@ def _grid_visualization(
         visited_name, visited = _find_visited(scope, row_count, column_count, reached_rules)
     else:
         visited_name = picks.get("visited") or None
-        visited = _reached_marks(scope.get(visited_name), row_count, column_count, (reached_rules or {}).get(visited_name)) if visited_name else None
+        visited = _cell_marks(scope.get(visited_name), row_count, column_count) or (
+            _reached_marks(scope.get(visited_name), row_count, column_count, (reached_rules or {}).get(visited_name)) if visited_name else None
+        )
         visited = visited or [[False] * column_count for _ in range(row_count)]
     # A wall is never visited, whatever value a table keeps for it.
     for row, column in walls:
@@ -1658,9 +1887,11 @@ def _grid_visualization(
             visited[row][column] = False
     # `vis[nx][ny]` marks the cell as much as `a[nx][ny]`: the visited table is drawn on it.
     drawn = {*names, visited_name}
-    indexed = [(row, column) for grid, row, column in cell_subscripts if grid in drawn]
-    active, active_names, coordinates, pairs = _active_cells(scope, row_count, column_count, indexed, guess=picks is None)
     frontier_name, frontier = _frontier_cells(scope, row_count, column_count, None if picks is None else picks.get("frontier", ""))
+    # So does the cell taken out of the queue, `r, c = q.popleft()`.
+    indexed = [(row, column) for queue_name, row, column in (profile.popped_cells if profile else ()) if queue_name == frontier_name]
+    indexed += [(row, column) for grid, row, column in cell_subscripts if grid in drawn]
+    active, active_names, coordinates, pairs = _active_cells(scope, row_count, column_count, indexed, guess=picks is None)
     queue = scope.get(frontier_name) if frontier_name else None
     return {
         "renderer": "grid",
@@ -1770,10 +2001,15 @@ def _character_map(scope: dict[str, Any]) -> tuple[str | None, list[Any] | None]
     """The first character grid that is not a search's bookkeeping (`mov`, `vis`)."""
     skip = {"vis", "visited", "seen", *REACHED_GRID_NAMES}
     for name, value in _preferred_values(scope, ("grid", "board", "maze", "matrix", "map", "mp", "a", "s", "g")):
-        if name.lower() in skip or not isinstance(value, list) or not value:
+        if name.lower() in skip or not isinstance(value, list) or not value or isinstance(value, _Words):
             continue
         if not all(isinstance(row, str) for row in value):
+            # `[["-"] * 3 for _ in range(3)]`: a board of single characters.
+            if name.lower() not in FRONTIER_NAMES and _is_char_grid(value) and all(len(cell) <= 1 for row in value for cell in row):
+                return name, value
             continue
+        if len(value) > 1 and all(len(row) == 1 for row in value):
+            continue  # `row = ["X", "-", "-"]`: one row of a board, not a map one column wide
         # Before the input is read a C++ char grid is all empty rows, and while it is read its
         # last row is still short (`["########", "#"]`); it is still the map (CSES Labyrinth
         # drew the all-zero `back` table instead).
@@ -1825,12 +2061,12 @@ def _map_and_table(
     return character_grid, number_grid
 
 
-def _wall_cells(rows: list[list[Any]], land: frozenset[str] = frozenset()) -> set[tuple[int, int]]:
+def _wall_cells(rows: list[list[Any]], land: frozenset[str] = frozenset(), blocked: Iterable[int] = ()) -> set[tuple[int, int]]:
     return {
         (row_index, column_index)
         for row_index, row in enumerate(rows)
         for column_index, cell in enumerate(row)
-        if isinstance(cell, str) and cell in WALL_CHARACTERS and cell not in land
+        if (isinstance(cell, str) and cell in WALL_CHARACTERS and cell not in land) or (_is_index(cell) and cell in blocked)
     }
 
 
@@ -1844,7 +2080,7 @@ def _land_characters(
     land: set[str] = set()
     measured: set[tuple[int, int]] = set()
     for scope in scopes:
-        tables = [(name, scope[name]) for name in visited_names if _is_grid(scope.get(name))]
+        tables = [(name, scope[name]) for name in visited_names if _is_grid(scope.get(name)) or _coordinates(scope.get(name))]
         if not tables:
             continue
         for grid in scope.values():
@@ -1856,7 +2092,7 @@ def _land_characters(
                 if (id(grid), id(table)) in measured:
                     continue
                 measured.add((id(grid), id(table)))
-                marks = _reached_marks(table, len(rows), width, rules.get(name)) or []
+                marks = _cell_marks(table, len(rows), width) or _reached_marks(table, len(rows), width, rules.get(name)) or []
                 land.update(
                     cell
                     for row, mark_row in zip(rows, marks)
@@ -1915,6 +2151,8 @@ def _array_visualization(
             # In scope and empty (`q` after its last pop): drawn empty, never as the last
             # non-empty state, which is only for a variable that left scope.
             return _empty_sequence("array", array_name)
+        if name is None and _is_grid(value) and any(grid == array_name for grid, _, _ in profile.cell_subscripts):
+            continue  # `t[r][c]`: a table, whatever its width
         projection = _numeric_array_projection(value)
         if projection is None and array_name in profile.focus and _is_bool_list(value):
             # `can[s] = True`: a reachability table, drawn as 0/1 bars.
@@ -2094,11 +2332,15 @@ def _graph_visualization(
     picks: dict[str, str] | None = None,
     reached_rules: dict[str, str] | None = None,
     neighbour_loops: tuple[tuple[str, str], ...] = (),
+    profile: AlgorithmProfile | None = None,
 ) -> dict[str, Any]:
+    uses = dict(profile.table_uses) if profile else {}
+    membership = profile.membership if profile else frozenset()
     for name, value in _named_values(scope, graph_name, ("graph", "g", "adj", "adjacency")):
-        if not _is_adjacency(value, name) or (graph_name is None and name.lower() in NOT_A_GRAPH_NAMES):
+        use = uses.get(_last_part(name))
+        if not _is_adjacency(value, name, use) or (graph_name is None and name.lower() in NOT_A_GRAPH_NAMES):
             continue
-        adjacency = _adjacency_rows(value) or []
+        adjacency = _adjacency_rows(value, use) or []
         if isinstance(value, dict):
             node_values = {source for source, _ in adjacency}
         else:
@@ -2106,10 +2348,14 @@ def _graph_visualization(
             # Fixed-size C++ adjacency arrays have many unused rows; only keep
             # isolated vertices inside the logical 0..n-1 or 1..n range. A list of exactly n
             # rows is 0-indexed (`adj = [[1], [0], [], []]` has vertices 0..3).
-            count = scope.get("n")
+            count = scope.get("n") if profile is None or profile.vertex_count is None else profile.vertex_count
             if _is_index(count) and 0 < count <= len(value):
-                first = 0 if count == len(value) else (1 if not value[0] else 0)
+                first = 0 if count == len(value) or adjacency[0][1] or any(0 in targets for _, targets in adjacency) else 1
                 node_values.update(range(first, first + count))
+            elif profile is not None and profile.vertex_count is not None and not isinstance(value, _PartialItems):
+                # A Python list has a row per vertex; row 0 of a 1-indexed one belongs to none.
+                numbered_from_1 = not value[0] and not any(0 in targets for _, targets in adjacency)
+                node_values.update(range(int(numbered_from_1), len(value)))
         edges: list[dict[str, str]] = []
         for source, targets in adjacency:
             for target in targets:
@@ -2124,7 +2370,9 @@ def _graph_visualization(
             (None, []),
         )
         numeric_nodes = [node for node in node_values if _is_index(node)]
-        if isinstance(visited_value, list) and visited_name in {"par", "parent"}:
+        if visited_name in membership:
+            visited = _picked_vertices(visited_value, None, True)
+        elif isinstance(visited_value, list) and visited_name in {"par", "parent"}:
             visited = [
                 str(index)
                 for index, item in enumerate(visited_value)
@@ -2133,41 +2381,46 @@ def _graph_visualization(
         elif isinstance(visited_value, list) and _is_flag_array(visited_value, numeric_nodes):
             visited = [str(index) for index, item in enumerate(visited_value) if item]
         elif isinstance(visited_value, list):
-            visited = [str(item) for item in visited_value]
+            visited = [_vertex_id(item) or str(item) for item in visited_value]
         else:
-            visited = []
+            visited = _picked_vertices(visited_value)
         if picks is not None:
             # Chosen before Run: that array (any name), or no ticks at all.
             visited_name = picks.get("visited") or None
             visited_value = scope.get(visited_name) if visited_name else []
-            visited = _picked_vertices(visited_value, (reached_rules or {}).get(visited_name))
+            visited = _picked_vertices(visited_value, (reached_rules or {}).get(visited_name), _last_part(visited_name or "") in membership)
         elif visited_name is None:
             visited_name, visited = _reached_vertices(scope, numeric_nodes)
             visited_value = scope.get(visited_name) if visited_name else []
         node_ids = {str(node) for node in node_values}
+        # A visited array covering vertices the graph does not draw stays in Variables.
+        if isinstance(visited_value, (dict, _SetItems)) or _last_part(visited_name or "") in membership:
+            covered = node_ids.issuperset(visited)
+        else:
+            covered = isinstance(visited_value, list) and _covers(visited_value, node_values)
         current_name = next(
             (
                 key
                 for key in ("u", "node", "current", "vertex", "now", "cur")
-                if isinstance(scope.get(key), (str, int, float)) and not isinstance(scope.get(key), bool)
+                if isinstance(scope.get(key), float) or _vertex_id(scope.get(key)) is not None
             ),
             None,
         )
         if picks is not None:
             # Chosen before Run: only that variable marks a vertex (「不用」 marks none).
             picked_name = picks.get("current")
-            current_name = picked_name if picked_name and _is_index(scope.get(picked_name)) and str(scope[picked_name]) in node_ids else None
+            current_name = picked_name if picked_name and _vertex_id(scope.get(picked_name)) in node_ids else None
         elif current_name is None:
             # Whatever its name, the vertex whose neighbours the code loops over (`v[x]` → x).
             current_name = next(
                 (
                     vertex
                     for graph, vertex in neighbour_loops
-                    if graph == name and _is_index(scope.get(vertex)) and str(scope[vertex]) in node_ids
+                    if graph == name and _vertex_id(scope.get(vertex)) in node_ids
                 ),
                 None,
             )
-        current = None if current_name is None else str(scope[current_name])
+        current = None if current_name is None else _vertex_id(scope[current_name]) or str(scope[current_name])
         checking = _checking_edge(scope, edges, current_name)
         if picks is None and checking is not None and current_name is None:
             current_name, current = checking["from_name"], checking["source"]
@@ -2176,9 +2429,9 @@ def _graph_visualization(
         )
         if label_name is not None:
             # Picked before Run (BFS distance): that array, even when it also marks visits.
-            label_name, labels = _graph_labels(scope, numeric_nodes, {name}, (label_name,))
+            label_name, labels = _graph_labels(scope, node_values, {name}, (label_name,))
         else:
-            label_name, labels = _graph_labels(scope, numeric_nodes, {name} if visited_name in GRAPH_LABEL_NAMES else {name, visited_name})
+            label_name, labels = _graph_labels(scope, node_values, {name} if visited_name in GRAPH_LABEL_NAMES else {name, visited_name})
         parents = _tree_parents(node_values, edges)
         route_name, route = _graph_route(scope, node_ids, edges, current)
         return {
@@ -2187,8 +2440,7 @@ def _graph_visualization(
             "name": name,
             "uses": _unique_names([
                 name,
-                # A visited array covering vertices the graph does not draw stays in Variables.
-                visited_name if isinstance(visited_value, list) and _covers(visited_value, node_values) else None,
+                visited_name if covered else None,
                 current_name,
                 checking["to_name"] if checking else None,
                 frontier_name,
@@ -2196,7 +2448,7 @@ def _graph_visualization(
             ]),
             # The edge from the current vertex to the neighbour it is looking at.
             "checking": {key: checking[key] for key in ("source", "target")} if checking else None,
-            "nodes": sorted(str(node) for node in node_values),
+            "nodes": sorted((str(node) for node in node_values), key=_vertex_order),
             "edges": edges[:100],
             "visited": visited,
             "current": current,
@@ -2241,6 +2493,18 @@ def _graph_route(
     return None, None
 
 
+def _vertex_id(value: Any) -> str | None:
+    """A vertex as the drawing names it (`3`, `A`, `(0, 1)`), None for a value that is no vertex."""
+    if isinstance(value, list):
+        value = tuple(value)
+    return str(value) if isinstance(value, (int, str, tuple)) and not isinstance(value, bool) else None
+
+
+def _vertex_order(node: str) -> tuple[bool, int, str]:
+    """Numbers by value (2 before 10), then names."""
+    return (not node.isdigit(), int(node) if node.isdigit() else 0, node)
+
+
 def _covers(flags: list[Any], node_values: set[Any]) -> bool:
     """Every set entry of a per-vertex array belongs to a drawn vertex."""
     drawn = {str(node) for node in node_values}
@@ -2255,6 +2519,8 @@ def _reached_vertices(scope: dict[str, Any], numeric_nodes: list[int]) -> tuple[
     0/-1/false, and not an 'infinity' placeholder."""
     for name in REACHED_VERTEX_NAMES:
         key, value = _scope_lookup(scope, name)
+        if isinstance(value, dict) and not isinstance(value, _ObjectFields) and value:
+            return key, _picked_vertices(value, None, True)
         if not isinstance(value, list) or not numeric_nodes:
             continue
         reached = [
@@ -2281,7 +2547,7 @@ def _tree_parents(node_values: set[Any], edges: list[dict[str, str]]) -> dict[st
             return None
         neighbours[first].append(second)
         neighbours[second].append(first)
-    root = min(nodes, key=lambda node: (not node.isdigit(), int(node) if node.isdigit() else 0, node))
+    root = min(nodes, key=_vertex_order)
     parents: dict[str, str] = {}
     seen = {root}
     queue = [root]
@@ -2308,15 +2574,15 @@ def _checking_edge(
     joined = {(edge["source"], edge["target"]) for edge in edges}
     sources = [current_name] if current_name else list(CURRENT_VERTEX_NAMES)
     for source_name in sources:
-        source = scope.get(source_name)
-        if not _is_index(source):
+        source = _vertex_id(scope.get(source_name))
+        if source is None:
             continue
         for target_name in NEIGHBOUR_NAMES:
-            target = scope.get(target_name)
-            if target_name == source_name or not _is_index(target):
+            target = _vertex_id(scope.get(target_name))
+            if target_name == source_name or target is None:
                 continue
-            if (str(source), str(target)) in joined or (str(target), str(source)) in joined:
-                return {"from_name": source_name, "to_name": target_name, "source": str(source), "target": str(target)}
+            if (source, target) in joined or (target, source) in joined:
+                return {"from_name": source_name, "to_name": target_name, "source": source, "target": target}
     return None
 
 
@@ -2340,23 +2606,27 @@ def _graph_frontier(
         key, value = _scope_lookup(scope, name)
         if not isinstance(value, list):
             continue
-        if all(isinstance(item, (int, str)) and str(item) in node_ids for item in value):
-            return key, [str(item) for item in value[:MAX_VISUAL_ITEMS]]
+        if all(_vertex_id(item) in node_ids for item in value):
+            return key, [_vertex_id(item) for item in value[:MAX_VISUAL_ITEMS]]
     return None, []
 
 
 def _graph_labels(
     scope: dict[str, Any],
-    numeric_nodes: list[int],
+    node_values: set[Any],
     taken: set[str | None],
     names: Iterable[str] = GRAPH_LABEL_NAMES,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Values of a per-vertex array such as `dis[v]`, keyed by vertex."""
-    if not numeric_nodes:
-        return None, {}
+    """Values of a per-vertex array or dict such as `dis[v]`, keyed by vertex."""
+    numeric_nodes = [node for node in node_values if _is_index(node)]
     for name in names:
         key, value = _scope_lookup(scope, name)
-        if key in taken or not isinstance(value, list):
+        if key in taken or not isinstance(value, (list, dict)) or isinstance(value, _ObjectFields):
+            continue
+        if isinstance(value, dict):
+            labels = {str(node): value[node] for node in node_values if _is_single_value(value.get(node))}
+            if labels:
+                return key, labels
             continue
         if not all(isinstance(item, (int, float, str)) for item in value):
             continue
@@ -2368,11 +2638,13 @@ def _graph_labels(
 
 
 
-def _find_grid(scope: dict[str, Any]) -> tuple[str | None, list[Any] | None]:
-    for name, value in _preferred_values(
+def _find_grid(scope: dict[str, Any], focus: tuple[str, ...] = ()) -> tuple[str | None, list[Any] | None]:
+    """`focus`: the tables the loops write, first one first; then no other is drawn before them."""
+    candidates = [(name, scope[name]) for name in focus if name in scope] if focus else _preferred_values(
         scope,
         ("grid", "board", "maze", "matrix", "dp", "a"),
-    ):
+    )
+    for name, value in candidates:
         # A queue of (row, col) pairs is the frontier drawn on a grid, not the grid itself.
         if _is_grid(value) and name.lower() not in {"vis", "visited", "seen"} | FRONTIER_NAMES:
             return name, value
@@ -2387,6 +2659,9 @@ def _find_visited(
 ) -> tuple[str | None, list[list[bool]]]:
     for name in ("vis", "visited", "seen"):
         value = scope.get(name)
+        marks = _cell_marks(value, rows, columns)
+        if marks:
+            return name, marks
         if not isinstance(value, list) or len(value) < rows:
             continue
         if all(isinstance(row, list) and len(row) >= columns for row in value[:rows]):
@@ -2396,10 +2671,32 @@ def _find_visited(
             ]
     for name in REACHED_GRID_NAMES:
         key, value = _scope_lookup(scope, name)
-        marks = _reached_marks(value, rows, columns, (reached_rules or {}).get(key), bools=False)
+        if isinstance(value, dict):
+            marks = _cell_marks(value, rows, columns)
+        else:
+            marks = _reached_marks(value, rows, columns, (reached_rules or {}).get(key), bools=False)
         if marks and any(any(row) for row in marks):
             return key, marks
     return None, [[False] * columns for _ in range(rows)]
+
+
+def _coordinates(value: Any) -> list[tuple[int, int]]:
+    """The (row, column) pairs a set, list or dict of cells holds (`seen = {(0, 0)}`), [] when it
+    holds anything else. `seen[(r, c)] = False` is a cell not reached."""
+    if not isinstance(value, (list, dict)) or isinstance(value, _ObjectFields):
+        return []
+    items = [cell for cell, mark in value.items() if mark is not False] if isinstance(value, dict) else value
+    pairs = all(isinstance(item, (list, tuple)) and len(item) == 2 and all(_is_index(part) for part in item) for item in items)
+    return [(item[0], item[1]) for item in items] if pairs else []
+
+
+def _cell_marks(value: Any, rows: int, columns: int) -> list[list[bool]] | None:
+    """The cells a collection of coordinates marks, None when `value` is none."""
+    cells = set(_coordinates(value))
+    # shortcut: on a map two columns wide, a list of pairs is read as a table with a row per row.
+    if not cells or (isinstance(value, list) and not isinstance(value, _SetItems) and columns <= 2):
+        return None
+    return [[(row, column) in cells for column in range(columns)] for row in range(rows)]
 
 
 def _reached_marks(
@@ -2426,15 +2723,25 @@ def _reached_marks(
     ]
 
 
-def _picked_vertices(value: Any, rule: str | None = None) -> list[str]:
+def _picked_vertices(value: Any, rule: str | None = None, by_key: bool = False) -> list[str]:
     """Vertices a picked visited array marks: a flag or distance per vertex (`vis[v]`,
-    `dist[v] = -1` until reached), or a set / list of the vertices themselves."""
+    `dist[v] = -1` until reached), or a set / list of the vertices themselves. `by_key`: the code
+    asks `v in seen`, so a list holds the vertices and a dict has them as keys; otherwise a dict
+    marks the keys with a flag or distance set."""
+    if isinstance(value, dict) and not isinstance(value, _ObjectFields):
+        held = list(value.values())
+        numeric = _reached_test(held, rule) if not by_key and all(_is_number(mark) for mark in held) else None
+        return [
+            _vertex_id(vertex) or str(vertex)
+            for vertex, mark in value.items()
+            if (numeric(mark) if numeric else mark is not False and (by_key or mark is not None))
+        ]
     if not isinstance(value, list) or not value:
         return []
-    if all(isinstance(item, bool) for item in value):
+    if not by_key and all(isinstance(item, bool) for item in value):
         return [str(index) for index, item in enumerate(value) if item]
-    if isinstance(value, _SetItems) or not all(_is_number(item) for item in value):
-        return [str(item) for item in value if _is_index(item) or isinstance(item, str)]
+    if by_key or isinstance(value, _SetItems) or not all(_is_number(item) for item in value):
+        return [vertex for item in value if (vertex := _vertex_id(item)) is not None]
     reached = _reached_test(value, rule)
     return [str(index) for index, item in enumerate(value) if reached and reached(item)]
 
@@ -2447,12 +2754,19 @@ def _picked_table(
 ) -> tuple[tuple[str, list[list[Any]]], tuple[str, list[list[Any]]]] | None:
     """The map and the distance table picked before Run, drawn as one grid like `_map_and_table`."""
     table = scope.get(table_name) if table_name else None
+    map_rows = _normalize_grid(_used_rows(map_value)) if map_name is not None else []
+    if map_rows and isinstance(table, dict) and _coordinates(table):
+        # A cell without a distance keeps the map's character; a maze's 0 would read as one.
+        return (map_name, map_rows), (table_name, [
+            [distance if _is_number(distance := table.get((row, column))) else cell if isinstance(cell, str) else "\0" for column, cell in enumerate(cells)]
+            for row, cells in enumerate(map_rows)
+        ])
     if map_name is None or not _is_grid(table):
         return None
     table_rows = _normalize_grid(_used_rows(table))
     if not all(_is_number(cell) for row in table_rows for cell in row):
         return None
-    return (map_name, _normalize_grid(_used_rows(map_value))), (table_name, table_rows)
+    return (map_name, map_rows), (table_name, table_rows)
 
 
 # Values a distance table starts with for "not reached yet": `-1`, `INF`, `1e9`, `INT_MAX`.
@@ -2473,9 +2787,10 @@ def _reached_rules(scopes: list[dict[str, Any]], picked: tuple[str, ...] = ()) -
     for scope in scopes:
         for name in (*REACHED_GRID_NAMES, *picked):
             key, value = _scope_lookup(scope, name)
-            if not isinstance(value, list) or id(value) in measured:
+            if not isinstance(value, (list, dict)) or isinstance(value, _ObjectFields) or id(value) in measured:
                 continue
             measured.add(id(value))
+            value = list(value.values()) if isinstance(value, dict) else value
             # A table per cell, or (picked for a graph) one entry per vertex.
             cells = [cell for row in value for cell in (row if isinstance(row, list) else [row]) if _is_number(cell)]
             if any(cell < 0 for cell in cells):
@@ -2665,7 +2980,7 @@ def _used_rows(value: Any) -> Any:
 
 def _is_grid(value: Any) -> bool:
     # A set of pairs (`set<pair<int,int>>`, `{(r, c)}`) has no rows to line up.
-    if isinstance(value, _SetItems):
+    if isinstance(value, (_SetItems, _Words)):
         return False
     value = _used_rows(value)
     if not isinstance(value, list) or not value:
@@ -2730,10 +3045,21 @@ def _is_flag_array(value: list[Any], numeric_nodes: list[int]) -> bool:
     )
 
 
-def _adjacency_rows(value: Any) -> list[tuple[Any, list[Any]]] | None:
-    """`(source, [target, ...])` per row of an adjacency list or dict."""
+def _adjacency_rows(value: Any, use: str | None = None) -> list[tuple[Any, list[Any]]] | None:
+    """`(source, [target, ...])` per row of an adjacency list or dict, or of an adjacency matrix
+    (`use`: the code asks `adj[u][v]`)."""
     if isinstance(value, _ObjectFields):
         return None
+    if use == "matrix":
+        if not _is_grid(value) or not all(isinstance(cell, (int, float)) for row in value for cell in row):
+            return None
+        rows = [
+            (row, [column for column, cell in enumerate(cells) if cell and cell != -1 and not _is_infinity(cell)])
+            for row, cells in enumerate(value)
+        ]
+        # `int adj[105][105]` is read up to 30 rows of 40: square as far as it is used.
+        size = min(len(value), len(value[0]))
+        return rows[:size] if not any(targets and (row >= size or targets[-1] >= size) for row, targets in rows) else None
     if isinstance(value, dict):
         rows = list(value.items())
     elif isinstance(value, list) and len(value) >= 2:
@@ -2743,6 +3069,12 @@ def _adjacency_rows(value: Any) -> list[tuple[Any, list[Any]]] | None:
     if not rows or not all(isinstance(targets, list) for _, targets in rows):
         return None
     flattened = [target for _, targets in rows for target in targets]
+    if isinstance(value, dict):
+        # `{(0, 0): [(0, 1)]}` joins cells; `{"A": [("B", 5)]}` holds weights, which are not drawn.
+        keys = {str(source) for source in value}
+        if any(_vertex_id(target) is None or isinstance(target, list) and str(tuple(target)) not in keys for target in flattened):
+            return None
+        return [(source, [tuple(target) if isinstance(target, list) else target for target in targets]) for source, targets in rows]
     if isinstance(value, list) and not all(_is_index(target) and target >= 0 for target in flattened):
         return None
     return rows
@@ -2752,17 +3084,21 @@ def _adjacency_rows(value: Any) -> list[tuple[Any, list[Any]]] | None:
 ADJACENCY_NAMES = frozenset({"graph", "g", "adj", "adjacency", "edges", "children", "child", "tree", "nbr", "nxt"})
 
 
-def _is_adjacency(value: Any, name: str | None = None) -> bool:
-    rows = _adjacency_rows(value)
+def _is_adjacency(value: Any, name: str | None = None, use: str | None = None) -> bool:
+    rows = _adjacency_rows(value, use)
     if rows is None:
         return False
-    if isinstance(value, dict):
+    if isinstance(value, dict) or use == "matrix":
         return True
     targets = [target for _, row in rows for target in row]
     if not targets:
+        return False
+    # Read only as `g[r][c]`, a table whose rows repeat a number or name their own row is a maze of
+    # 0s and 1s, not lists of neighbours.
+    if use == "table" and any(len(set(row)) < len(row) or vertex in row for vertex, row in rows):
         return False
     if len({len(row) for _, row in rows}) > 1:
         return True
     # Rows of equal length are a numeric table (`ways[h][w]`, `cellEdge[r][c]`) unless the
     # name says graph and every value is a row index.
-    return (name is None or name.lower() in ADJACENCY_NAMES) and max(targets) < len(value)
+    return (name is None or name.lower() in ADJACENCY_NAMES or use == "neighbours") and max(targets) < len(value)
