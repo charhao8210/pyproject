@@ -6,6 +6,7 @@ import shutil
 import pytest
 
 from app.chooser import ranked_candidates, table_uses
+from app import cpp_runner
 from app.cpp_outline import cpp_outline
 from app.cpp_source import analyze_source
 from app.runner import run_debugger
@@ -29,6 +30,33 @@ def _drawn(code: str, algorithm: str, stdin: str = "", **variables: str) -> list
 
 def _edges(view: dict) -> set[str]:
     return {f"{edge['source']}-{edge['target']}" for edge in view["edges"]}
+
+
+# The testers' toolchain, MSYS2's, cannot open a path with Chinese letters
+
+
+def test_a_chinese_user_folder_is_not_worked_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cpp_runner.os, "name", "nt")
+    monkeypatch.setenv("PUBLIC", "C:\\Users\\Public")
+    for folder, used in (("C:\\Users\\amy\\Temp", None), ("C:\\Users\\王小明\\Temp", "C:\\Users\\Public")):
+        monkeypatch.setattr(cpp_runner.tempfile, "gettempdir", lambda: folder)
+        assert cpp_runner._work_folder() == used
+
+
+def test_a_program_gdb_could_not_start_is_not_completed() -> None:
+    status, error = cpp_runner._execution_status("", "trace.gdb:92: Error in sourced command file:\nError creating process program.exe (error 2)\n")
+    assert status == "exception" and error["type"] == "DebuggerError"
+
+
+@pytest.mark.parametrize("errors, error", [
+    ("terminate called after throwing an instance of 'std::runtime_error'\n  what():  bad\n", {"type": "std::runtime_error", "message": "bad"}),
+    ("Assertion failed: a == 2, file program.cpp, line 6\n", {"type": "AssertionFailed", "message": "assert(a == 2) failed."}),
+    ("/c++/bits/stl_vector.h:1253: int& f(): Assertion '__n < this->size()' failed.\n", {"type": "std::out_of_range", "message": "Index out of range: __n < this->size() failed."}),
+    ("", {"type": "Aborted", "message": "The program called abort()."}),
+])
+def test_an_abort_gdb_has_no_name_for_is_a_runtime_error(errors: str, error: dict) -> None:
+    output = "\nThread 1 received signal ?, Unknown signal.\n0x00007ffa26b5527e in ucrtbase!abort ()\n"
+    assert cpp_runner._execution_status(output, errors + "gdb: unknown target exception 0xc0000409 at 0x7ffa26b5527e\n") == ("exception", error)
 
 
 # 17. An array handed to a function

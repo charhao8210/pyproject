@@ -234,6 +234,7 @@ def run_cpp_debugger(
     try:
         with tempfile.TemporaryDirectory(
             prefix="visual-debugger-cpp-",
+            dir=_work_folder(),
             ignore_cleanup_errors=True,
         ) as directory:
             workdir = Path(directory)
@@ -339,6 +340,17 @@ def run_cpp_debugger(
     return result
 
 
+def _work_folder() -> str | None:
+    """The folder to compile and trace in; None is the user's own temporary folder.
+
+    MSYS2's assembler and GDB cannot open a path with Chinese letters, which every temporary
+    folder of a user named in Chinese has (`C:\\Users\\王小明\\AppData\\…`).
+    """
+    if os.name == "nt" and not tempfile.gettempdir().isascii():
+        return os.environ.get("PUBLIC")
+    return None
+
+
 def _debuggable_source(source: str) -> str:
     """Drop optimisation requests that override `-O0`, and let `delete` of a linked list node
     mark it as freed (`pvdbg_release`), keeping every line where it was.
@@ -393,6 +405,7 @@ def _compile_source(
         errors="replace",
         timeout=12,
         cwd=workdir,
+        env={**os.environ, "TMP": str(workdir), "TEMP": str(workdir), "TMPDIR": str(workdir)},
         creationflags=creation_flags,
         check=False,
     )
@@ -473,6 +486,7 @@ def _discover(
             debugger,
             "-q",
             "-batch",
+            *PLAIN_VALUES,
             *scripts,
             *type_queries,
             executable_path.name,
@@ -1221,7 +1235,7 @@ def _run_trace(
     script_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
     try:
         completed = subprocess.run(
-            [debugger, "-q", "-batch", "-x", script_path.name, executable_path.name],
+            [debugger, "-q", "-batch", *PLAIN_VALUES, "-x", script_path.name, executable_path.name],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -2306,6 +2320,10 @@ def _expand_cpp_repeats(parts: list[str], limit: int = MAX_VALUE_ITEMS) -> list[
 
 # `-D_GLIBCXX_ASSERTIONS` failure (`a[5]` on a 3-element vector), printed into the program output:
 # `c:\...\stl_vector.h:1045: ... operator[](...) [with ...]: Assertion '__n < this->size()' failed.`
+# GDB built with Python loads libstdc++'s pretty printers, which write containers their own way
+# (`std::vector of length 3, capacity 3 = {…}`); without them every GDB prints alike. A GDB
+# without Python refuses the setting and goes on.
+PLAIN_VALUES = ("-nx", "-iex", "set auto-load python-scripts off")
 LIBSTDCXX_ASSERTION = re.compile(r"(?:[A-Za-z]:)?[\\/][^\n:]*:\d+: [^\n]*?Assertion '([^'\n]*)' failed\.\r?\n?")
 
 
@@ -2340,10 +2358,12 @@ def _clean_program_output(text: str) -> str:
 
 def _execution_status(output: str, errors: str) -> tuple[str, dict[str, str] | None]:
     signal_match = re.search(
-        r"(?:Program|Thread\s+\d+(?:\s+\"[^\"]*\")?)\s+received signal\s+([A-Z0-9_]+),\s*([^\r\n]+)",
+        r"(?:Program|Thread\s+\d+(?:\s+\"[^\"]*\")?)\s+received signal\s+([A-Z0-9_]+|\?),\s*([^\r\n]+)",
         output,
     )
-    if signal_match:
+    # Newer Windows runtimes end `abort()` with an exception GDB has no name for (`signal ?`).
+    aborted = bool(signal_match) and signal_match.group(1) == "?"
+    if signal_match and not aborted:
         error = {
             "type": signal_match.group(1),
             "message": signal_match.group(2).strip(),
@@ -2353,7 +2373,7 @@ def _execution_status(output: str, errors: str) -> tuple[str, dict[str, str] | N
         r"\[Inferior\s+\d+\s+\(process\s+\d+\)\s+exited with code\s+(\w+)\]",
         output,
     )
-    if exit_match and exit_match.group(1).strip() not in {"0", "00"}:
+    if aborted or exit_match and exit_match.group(1).strip() not in {"0", "00"}:
         thrown = re.search(
             r"terminate called after throwing an instance of '([^']+)'"
             r"(?:\s*\n\s*what\(\):\s*([^\r\n]*))?",
@@ -2379,6 +2399,8 @@ def _execution_status(output: str, errors: str) -> tuple[str, dict[str, str] | N
             if "size()" in condition:
                 return "exception", {"type": "std::out_of_range", "message": f"Index out of range: {condition} failed."}
             return "exception", {"type": "AssertionFailed", "message": f"Standard library check failed: {condition}."}
+        if aborted:
+            return "exception", {"type": "Aborted", "message": "The program called abort()."}
         # GDB prints the exit code in octal (`exited with code 012` is 10).
         raw = exit_match.group(1).strip()
         code = int(raw, 8) if re.fullmatch(r"[0-7]+", raw) else raw
@@ -2389,7 +2411,7 @@ def _execution_status(output: str, errors: str) -> tuple[str, dict[str, str] | N
     fatal = "\n".join(
         line for line in errors.splitlines() if "index cache directory" not in line
     ).strip()
-    if fatal and "No such file or directory" in fatal:
+    if "No such file or directory" in fatal or "Error creating process" in fatal:
         return "exception", {"type": "DebuggerError", "message": fatal[:2_000]}
     return "completed", None
 
