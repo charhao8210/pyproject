@@ -1,2 +1,5 @@
 # Stored with CRLF, so the ZIP from GitHub has it too: cmd needs it.
 *.bat -text
+# Not in the ZIP people download from GitHub.
+tests export-ignore
+requirements-dev.txt export-ignore
