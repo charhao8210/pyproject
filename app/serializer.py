@@ -77,8 +77,9 @@ def serialize_value(
     if isinstance(value, (list, tuple, dict, set, frozenset, deque)):
         return _serialize_container(value, context, depth)
 
-    if isinstance(value, types.FunctionType):
-        return {"type": "function", "value": value.__name__}
+    if isinstance(value, types.FunctionType) or type(value).__module__ in {"typing", "functools"}:
+        # `List`, `Optional[int]` and a function under `@lru_cache` are the program's text, not state.
+        return {"type": "function", "value": getattr(value, "__name__", type(value).__name__)}
     if isinstance(value, range):
         return {
             "type": "range",
@@ -93,12 +94,12 @@ def serialize_value(
     if fields is not None:
         return _serialize_instance(value, fields, context, depth)
 
-    type_name = type(value).__name__
+    type_name = "type" if isinstance(value, type) else type(value).__name__  # a class under `ABC` too
     return {
         "type": "object",
         "class_name": type_name,
         "object_id": id(value),
-        "value": f"<{type_name}>",
+        "value": str(value) if isinstance(value, complex) else f"<{type_name}>",
     }
 
 
@@ -112,7 +113,7 @@ _NOT_INSTANCES = (
 def _instance_fields(value: Any) -> dict[str, Any] | None:
     """An instance of a class the program defined: its own attributes (`vars`, which reads the
     instance dict and never runs a property or `__getattr__`)."""
-    if isinstance(value, _NOT_INSTANCES) or type(value).__module__ == "builtins":
+    if isinstance(value, _NOT_INSTANCES) or type(value).__module__ in {"builtins", "app.tracer"}:
         return None
     try:
         fields = vars(value)
@@ -147,7 +148,10 @@ def _serialize_instance(
             # up to `max_items` links per step.
             context.links += 1
             child_depth = depth
-        entries.append({"key": {"type": "str", "value": name}, "value": serialize_value(field_value, context=context, depth=child_depth)})
+        # `self.__items` is stored as `_Stack__items`: shown as the program writes it.
+        private = next((f"_{owner.__name__.lstrip('_')}__" for owner in type(value).__mro__ if name.startswith(f"_{owner.__name__.lstrip('_')}__")), None)
+        shown = f"__{name[len(private):]}" if private else name
+        entries.append({"key": {"type": "str", "value": shown}, "value": serialize_value(field_value, context=context, depth=child_depth)})
     result["entries"] = entries
     if len(names) > context.max_items:
         result["truncated"] = True

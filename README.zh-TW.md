@@ -31,7 +31,7 @@ Code Visual Debugger 是一套在本機執行的 Python／C++17 程式視覺化�
 - `變數 ▾` 勾選要看的變數，畫在圖的右邊：所有單一值合成一張卡片，每個陣列或容器各一張，只寫數值。
 - 只讀一次的輸入值（例如 `n`、`m`）固定顯示在圖的上方。
 - 時間軸：滑桿、`←`／`→` 上一步／下一步、`Space` 自動播放（0.25×–2×）、`|‹`／`›|` 跳到目前迴圈的前後。
-- RE 停在出錯的那一行；TLE 或超過步數上限時，停止前的步驟都保留。編譯或語法錯誤會在程式碼裡標紅。
+- RE 停在出錯的那一行；TLE 或超過步數上限（畫面會說明這不是 TLE）時，停止前的步驟都保留。編譯或語法錯誤會在程式碼裡標紅。
 
 ### 編輯器
 
@@ -371,8 +371,8 @@ python -m uvicorn app.main:app --reload --port 8765
 
 ## 已知限制
 
-- 給小測資用：一次最多顯示 5,000 步。Python 程式最多跑 50,000 步、10 秒（包含記錄每一步的時間；畫面會寫共跑了幾步、怎麼結束）；C++ 最多 30 秒，迴圈裡的每一行最多停 1,000 次，之後照常執行但不再停，畫面會標出是哪幾行。
-- Python 只能 import `sys`（`stdin`、`exit`、`setrecursionlimit`）、`collections`（`deque`、`defaultdict`、`Counter`）、`functools`（`cmp_to_key`）、`heapq`、`bisect`、`math`；不能用 `open`、`eval`、`exec`、async、執行緒、檔案 I/O、網路或第三方函式庫。
+- 給小測資用：一次最多顯示 5,000 步。Python 程式超過時會繼續跑到結束，最多 10 秒（包含記錄每一步的時間；畫面會寫怎麼結束，輸出是完整的，步數數到 50,000 為止）；C++ 最多 30 秒，迴圈裡的每一行最多停 1,000 次，之後照常執行但不再停，畫面會標出是哪幾行。
+- Python 只能 import `sys`、`collections`、`functools`、`itertools`、`heapq`、`bisect`、`math`、`random`、`string`、`copy`、`typing`、`abc` 裡常用的部分（清單在 `app/validator.py` 的 `MODULE_MEMBERS`），用到別的會在執行前直接說是哪一個。`sys.setrecursionlimit` 沒有作用，遞迴最多 1,000 層。不能用 `open`、`eval`、`exec`、async、執行緒、檔案 I/O、網路或第三方函式庫。
 - C++ 依賴 GCC、GDB 與 libstdc++ 內部結構，不支援 MSVC STL 或 libc++。可解析 `vector`（含 `vector<bool>`）、`string`、原生陣列、`std::array`、`pair`、`queue`／`stack`／`deque`、`priority_queue`、`set`／`multiset`／`map`／`multimap`（元素是內建型別或 pair）；`unordered_*` 只顯示「contents not decoded」，三維陣列不會讀取。
 - 容器最多讀 50 項、巢狀 4 層，字串 1,000 字元，輸出 100,000 字元。
 - 選 Other 時演算法是從程式碼猜的，可能畫錯；圖的有向／無向也是猜的，可在圖上方的選單改。

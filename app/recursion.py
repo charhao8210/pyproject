@@ -164,7 +164,8 @@ def _call_label(
         function = _CPP_CLASS.sub("", function)
         arguments = _CPP_CHAR_VALUE.sub(r"\1", str(frame.get("args") or ""))
         # GDB writes a container argument as `...` or `std::vector of length 3`; the step has read it.
-        read = {name: value for name, value in (step.get("locals") or {}).items() if is_top and value.get("type") in {"list", "tuple", "set", "str"}}
+        # A `char` is written out there, so any text read is a `string`.
+        read = {name: {**value, "c_type": "string"} for name, value in (step.get("locals") or {}).items() if is_top and value.get("type") in {"list", "tuple", "set", "str"}}
         pairs = [
             (name, _format_value(read[name], language) if name in read and value[:1] not in "\"'" else value)
             for name, value in re.findall(r"([A-Za-z_]\w*)=((?:'(?:\\.|[^'\\])*'|[^,])*)", arguments)
@@ -186,7 +187,8 @@ def _format_value(value: Any, language: str = "python") -> str:
     kind = value.get("type")
     if kind == "str":
         text = str(value.get("value", ""))
-        return repr(text) if language == "python" or len(text) == 1 else f'"{text}"'
+        single = len(text) == 1 and "string" not in str(value.get("c_type"))
+        return repr(text) if language == "python" or single else f'"{text}"'
     if kind == "bool":
         text = "True" if value.get("value") else "False"
         return text.lower() if language == "cpp" else text

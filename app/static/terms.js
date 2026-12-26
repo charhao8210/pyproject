@@ -9,6 +9,7 @@
         {group: "視覺化圖的標記", term: "Reading", tip: "這一行讀取的格子（黃色），例如 if a[j] > a[j + 1] 會標第 j 和 j + 1 格；只寫入的 a[j] = 0 不算。格子下方的 i、j、mid 是索引變數指到的位置，只標在程式真的用它索引的陣列上。"},
         {group: "視覺化圖的標記", term: "Changed", tip: "這一行執行後值改變的格子（橘框）。只比較前後兩步的值：寫入一樣的值不會標，erase 讓後面的元素往前移則會標。"},
         {group: "視覺化圖的標記", term: "Merged", tip: "merge sort 合併時，左右兩半已經放進合併結果（例如 result）的元素，畫成淡色：索引 i、j 左邊的格子。圖例寫成「已放進 result」。"},
+        {group: "視覺化圖的標記", term: "Pivot", tip: "快速排序的基準值：比它小的放左邊、比它大的放右邊，兩邊再各自排序。"},
         {group: "視覺化圖的標記", term: "New", tip: "這一行新加進容器的元素（push、push_back、append），只在這一步標成淺藍色，下一步恢復一般顏色。"},
         {group: "視覺化圖的標記", term: "Linked list", tip: "鏈結串列：有 next 欄位（Python 也認得 nxt、link、next_node）的物件（例如 Node）畫成「值 | •」的方塊，箭頭指向 next。上方的名字是指到這個節點的變數（head、cur），∅ 代表 next 是 None（C++ 是 nullptr）；名字下面直接接一個 ∅ 方塊，代表這個指標現在是 None / nullptr（例如 head 走過最後一個節點）；從最後一個節點繞回前面的線代表有環。很長的串列只畫前 6 個和後 2 個，中間寫「… N …」，但被變數指到的節點一定畫出來。"},
         {group: "視覺化圖的標記", term: "已釋放", tip: "C++ 的節點已經被 delete（或 free），但這個指標或 next 還指著原來的位置。再用它讀寫資料就是錯誤（dangling pointer）。"},
@@ -51,7 +52,7 @@
         {group: "上方與時間軸", term: "call", tip: "事件 call：剛進入一個函式。"},
         {group: "上方與時間軸", term: "return", tip: "事件 return：函式要回傳了。"},
         {group: "上方與時間軸", term: "exception", tip: "事件 exception（RE，執行錯誤）：程式在這裡出錯停止，例如除以零、陣列越界、assert 失敗。"},
-        {group: "上方與時間軸", term: "stopped", tip: "事件 stopped（TLE）：超過時間限制（Python 10 秒、C++ 30 秒，包含記錄每一步的時間）或步數上限（Python 50000 步、C++ 5000 步），程式被停下來，前面的步驟都還在（最多顯示 5000 步）。"},
+        {group: "上方與時間軸", term: "stopped", tip: "事件 stopped：程式被停下來，前面的步驟都還在（最多顯示 5000 步）。超過時間限制（Python 10 秒、C++ 30 秒，包含記錄每一步的時間）是 TLE；C++ 超過 5000 步也會停，但只代表步數太多，不一定會 TLE。"},
         {group: "上方與時間軸", term: "Loop jump", tip: "|‹ 回到這個迴圈開始之前，›| 跳到這個迴圈結束之後；不在迴圈裡時不能按。"},
     ];
 

@@ -79,6 +79,7 @@ def run_debugger(
         ignore_cleanup_errors=True,
     ) as workdir:
         trace_path = Path(workdir) / "trace.jsonl"
+        final_stdout = None
         payload = json.dumps(
             {
                 "code": source,
@@ -126,12 +127,18 @@ def run_debugger(
                 ending = json.loads(completed.stdout)
             except json.JSONDecodeError as error:
                 raise WorkerExecutionError("The debugger subprocess returned invalid JSON.") from error
+            final_stdout = ending.pop("stdout", None)
             result = {"source": source, "stdin": stdin_text, "steps": _read_checkpoint_steps(trace_path), **ending}
 
     result["language"] = "python"
     _mark_exception_origin(result["steps"])
     _mark_input_error(result["steps"], source)
-    result["algorithm"] = analyze_execution(source, result["steps"], language="python", extra_views=extra_views, choice=choice)
+    if result["status"] == "completed" and result["steps"] and result["steps"][-1]["event"] == "exception":
+        # Tracing ends with the RecursionError the tracer raises, and the program caught it.
+        result["steps"][-1]["exception"]["hint"] = "程式用 except 接住了這個錯誤並正常結束，之後的步驟沒有記錄；stdout 是完整的輸出。"
+    result["algorithm"] = analyze_execution(
+        source, result["steps"], language="python", extra_views=extra_views, choice=choice, final_stdout=final_stdout
+    )
     return result
 
 
@@ -179,6 +186,9 @@ def _recover_timeout(
         # The trace already ended at the step limit; only returning the result
         # missed the deadline, so keep that terminal step instead of adding one.
         return steps, "step_limit", steps[-1].get("exception") or error
+    if len(steps) >= DEFAULT_MAX_STEPS:
+        # It ran on past the recorded steps: the last of them is not where it was stopped.
+        return steps, "timeout", error
     if steps:
         stopped = {key: value for key, value in steps[-1].items() if key != "return_value"}
         stopped["step"] = len(steps)

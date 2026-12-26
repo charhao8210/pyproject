@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import re
+from typing import Any, Iterator
 
 from .containers import assigned, container_kinds, container_windows
 from .cpp_outline import cpp_outline
@@ -195,6 +196,152 @@ def _arguments(tree: ast.AST) -> list[tuple[str, ast.expr]]:
             found += zip(names, node.args)
             found += [(keyword.arg, keyword.value) for keyword in node.keywords if keyword.arg in names]
     return found
+
+
+def _base(node: ast.expr) -> ast.expr:
+    """`t` of `t[r][c]`."""
+    while isinstance(node, ast.Subscript):
+        node = node.value
+    return node
+
+
+def _reads_input(node: ast.AST) -> bool:
+    return any(_last_name(part) in {"input", "stdin", "cin"} for part in ast.walk(node))
+
+
+def _writes(node: ast.AST) -> Iterator[tuple[str | None, ast.expr | None]]:
+    """(list or table, value) for `a[i] = x`, `t[r][c] += x`, `res.append(x)`, `swap(a[i], a[j])`."""
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            for part in target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]:
+                if isinstance(part, ast.Subscript):
+                    yield _last_name(_base(part)), node.value
+    elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Subscript):
+        yield _last_name(_base(node.target)), None
+    elif isinstance(node, ast.Call) and _last_name(node.func) in {"append", "appendleft", "insert", "extend", "push_back", "emplace_back"}:
+        if isinstance(node.func, ast.Attribute) and node.args:
+            yield _last_name(_base(node.func.value)), node.args[-1]
+    elif isinstance(node, ast.Call) and _last_name(node.func) == "swap":
+        for part in node.args:
+            if isinstance(part, ast.Subscript):
+                yield _last_name(_base(part)), None
+
+
+def filled_in_loops(source: str, language: str) -> tuple[str, ...]:
+    """The lists and tables the loops compute, the one to watch first: those made anew in every
+    round (`row = []`) last, the most deeply nested first. Copying the input into a list
+    (`a.append(int(input()))`, `cin >> a[i]`) computes nothing."""
+    tree = _parsed(source) if language == "python" else cpp_outline(source)
+    found: dict[str, tuple[bool, int]] = {}
+
+    def visit(node: ast.AST, loops: tuple[ast.AST, ...]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.Lambda)):
+            loops = ()
+        elif isinstance(node, (ast.For, ast.While)):
+            loops = (*loops, node)
+        for name, value in _writes(node) if loops else ():
+            if name and not (value is not None and _copies_input(value, loops[-1])):
+                anew = any(isinstance(target, ast.Name) and target.id == name for loop in loops for target, _ in assigned(loop))
+                found[name] = min(found.get(name, (True, 0)), (anew, -len(loops)))
+        for child in ast.iter_child_nodes(node):
+            visit(child, loops)
+
+    if tree is not None:
+        visit(tree, ())
+    return tuple(sorted(found, key=found.__getitem__))
+
+
+def computed_first(names: list[str], source: str, language: str) -> list[str]:
+    """Array candidates with the ones the loops compute (`cnt[x] += 1`) before the input."""
+    filled = filled_in_loops(source, language)
+    return sorted(names, key=lambda name: filled.index(_field(name)) if _field(name) in filled else len(filled))
+
+
+def _copies_input(value: ast.expr, loop: ast.For | ast.While) -> bool:
+    """`int(input())`, or `l` after `l, r = map(int, input().split())` in the same loop."""
+    if _reads_input(value):
+        return True
+    read = {part.id for target, given in assigned(loop) if _reads_input(given) for part in ast.walk(target) if isinstance(part, ast.Name)}
+    # C++: `cin >> x;`
+    read |= {
+        part.id for line in ast.walk(loop) if isinstance(line, ast.Expr) and isinstance(line.value, ast.BinOp) and _reads_input(line)
+        for part in ast.walk(line) if isinstance(part, ast.Name)
+    }
+    counted = {part.id for part in ast.walk(loop.target) if isinstance(part, ast.Name)} if isinstance(loop, ast.For) else set()
+    if isinstance(loop, ast.For) and _reads_input(loop.iter):
+        read |= counted
+    called = {id(part.func) for part in ast.walk(value) if isinstance(part, ast.Call)}
+    names = {part.id for part in ast.walk(value) if isinstance(part, ast.Name) and id(part) not in called}
+    return bool(names & read) and names <= read | counted and not any(isinstance(part, ast.BinOp) for part in ast.walk(value))
+
+
+def row_loops(source: str, language: str) -> tuple[tuple[str, str, int, int], ...]:
+    """(table, row variable, first line, last line) of every `for row in m:`, `for i, row in enumerate(m):`."""
+    # shortcut: Python only; GDB stops on `for (auto &row : m)` only as the loop begins.
+    found = []
+    for loop in ast.walk(_parsed(source) or ast.Module([], [])) if language == "python" else ():
+        if isinstance(loop, ast.For):
+            table, target = loop.iter, loop.target
+            if isinstance(table, ast.Call) and _last_name(table.func) == "enumerate" and table.args and isinstance(target, ast.Tuple):
+                table, target = table.args[0], target.elts[-1]
+            if isinstance(table, ast.Name) and isinstance(target, ast.Name):
+                found.append((table.id, target.id, loop.lineno, loop.end_lineno or loop.lineno))
+    return tuple(found)
+
+
+def quick_pattern(source: str, language: str) -> dict[str, Any] | None:
+    """`return quick(small) + [p] + quick(big)`: the parts from left to right, the function, and
+    the list it splits (its first parameter)."""
+    # shortcut: Python only, and exactly three parts (`less + equal + more` too).
+    for function in ast.walk(_parsed(source) or ast.Module([], [])) if language == "python" else ():
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        whole = next((argument.arg for argument in function.args.args if argument.arg != "self"), None)
+
+        def sorted_part(value: ast.expr) -> str | None:
+            if isinstance(value, ast.Call) and _last_name(value.func) == function.name and value.args:
+                return _last_name(value.args[0])
+            return None
+
+        # `left = quick(small)` before `return left + [p] + right`
+        results = {_last_name(target): part for target, value in assigned(function) if (part := sorted_part(value))}
+        for node in ast.walk(function):
+            added = node.value if isinstance(node, ast.Return) else None
+            if not (isinstance(added, ast.BinOp) and isinstance(added.op, ast.Add) and isinstance(added.left, ast.BinOp) and isinstance(added.left.op, ast.Add)):
+                continue
+            low, middle, high = added.left.left, added.left.right, added.right
+            if isinstance(middle, ast.List) and len(middle.elts) == 1:
+                middle = middle.elts[0]
+            parts = [sorted_part(low) or results.get(_last_name(low)), _last_name(middle), sorted_part(high) or results.get(_last_name(high))]
+            if whole and all(parts) and len(set(parts)) == 3:
+                return {"parts": parts, "function": function.name, "whole": whole}
+    return None
+
+
+def neighbour_cells(source: str, language: str) -> frozenset[str]:
+    """Names holding a coordinate one step from another: `tx = x + dx[k]`, or `u, v = r + a, c + b`
+    with `for a, b in …`. Two of them are the cell being looked at, not the one the search is on."""
+    tree = _parsed(source) if language == "python" else cpp_outline(source)
+    if tree is None:
+        return frozenset()
+    pairs = list(assigned(tree))
+    steps = {target.id for target, value in pairs if isinstance(target, ast.Name) and isinstance(value, ast.Subscript)}
+    for target, value in [*pairs, *((loop.target, loop.iter) for loop in ast.walk(tree) if isinstance(loop, ast.For))]:
+        # `dx, dy = dirs[k]`, `for dx, dy in dirs`; an `enumerate` counts, it does not step.
+        if isinstance(target, (ast.Tuple, ast.List)) and _last_name(getattr(value, "func", None)) not in {"enumerate", "map"}:
+            steps |= {part.id for part in target.elts if isinstance(part, ast.Name)}
+    popped = {
+        part.id for target, value in pairs if isinstance(value, ast.Call) for part in ast.walk(target) if isinstance(part, ast.Name)
+    }
+    found = set()
+    for target, value in pairs:
+        if not (isinstance(target, ast.Name) and isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Add, ast.Sub))):
+            continue
+        for start, step in ((value.left, value.right), (value.right, value.left)):
+            moves = any(isinstance(part, (ast.Subscript, ast.Attribute)) or (isinstance(part, ast.Name) and part.id in steps - popped) for part in ast.walk(step))
+            if moves and isinstance(start, (ast.Name, ast.Subscript, ast.Attribute)) and target.id not in {part.id for part in ast.walk(value) if isinstance(part, ast.Name)}:
+                found.add(target.id)
+    return frozenset(found)
 
 
 def membership_names(source: str, language: str) -> frozenset[str]:

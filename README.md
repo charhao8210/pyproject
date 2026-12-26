@@ -29,7 +29,7 @@ A local web app that automates tracing a program by hand on paper, built for tea
 - `變數 ▾` (Variables) picks variables to draw beside the view: all single values on one card, one card per array or container, values only.
 - Input values read once (`n`, `m`) stay above the view.
 - Timeline: slider, `←` / `→` for previous/next, `Space` to autoplay (0.25×–2×), `|‹` / `›|` to jump to before/after the current loop.
-- A runtime error (RE) stops on the failing line; on a timeout (TLE) or the step limit every step before it is kept. Compile and syntax errors are marked in the editor.
+- A runtime error (RE) stops on the failing line; on a timeout (TLE) or the step limit (not a TLE, and said so) every step before it is kept. Compile and syntax errors are marked in the editor.
 
 ### Editor
 
@@ -116,8 +116,8 @@ The browser never interprets program semantics; it only draws the JSON the backe
 
 ## Limitations
 
-- Built for small inputs: at most 5,000 steps are shown. Python runs up to 50,000 steps and 10 s, recording included (the page says how many steps ran and how the run ended); C++ up to 30 s, and a line inside a loop stops at most 1,000 times, after which it runs on without stopping and the page names the skipped lines.
-- Python can import only `sys` (`stdin`, `exit`, `setrecursionlimit`), `collections` (`deque`, `defaultdict`, `Counter`), `functools` (`cmp_to_key`), `heapq`, `bisect`, and `math`; `open`, `eval`, `exec`, async, threads, file I/O, network, and third-party libraries are not available.
+- Built for small inputs: at most 5,000 steps are shown. Python runs on after them until it ends or 10 s have passed, recording included (the page says how the run ended and shows its whole output; steps are counted up to 50,000); C++ up to 30 s, and a line inside a loop stops at most 1,000 times, after which it runs on without stopping and the page names the skipped lines.
+- Python can import only the common parts of `sys`, `collections`, `functools`, `itertools`, `heapq`, `bisect`, `math`, `random`, `string`, `copy`, `typing`, and `abc` (the list is `MODULE_MEMBERS` in `app/validator.py`); anything else is named before the program runs. `sys.setrecursionlimit` has no effect: recursion stops at 1,000 calls. `open`, `eval`, `exec`, async, threads, file I/O, network, and third-party libraries are not available.
 - C++ relies on GCC, GDB, and libstdc++ internals; MSVC's STL and libc++ are not supported. Decoded: `vector` (including `vector<bool>`), `string`, native arrays, `std::array`, `pair`, `queue` / `stack` / `deque`, `priority_queue`, and `set` / `multiset` / `map` / `multimap` of builtin or pair elements. `unordered_*` shows "contents not decoded"; 3D arrays are not read.
 - Containers are read up to 50 items and 4 levels deep, strings up to 1,000 characters, output up to 100,000 characters.
 - With Other the algorithm is guessed from the code and may be drawn wrong; a graph's direction is guessed too and can be changed above the graph.

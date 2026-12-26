@@ -741,11 +741,14 @@ def _extraction_plan(
     code_lines = code.split("\n")
     aliasing_lines = _aliasing_function_lines(code, model)
     alias_names = _alias_variables(code)
-    # Arrays a pointer parameter (`int a[]`) can point into, each with a number of its own.
+    # Arrays a pointer parameter (`int a[]`) can point into, and containers a `vector<int> &v`
+    # parameter can be another name of, each with a number of its own.
     containers = [spec for spec in model.vectors if spec.kind != "home"]
     homes: list[ValueSpec] = []
     if any(_is_pointer(spec) for spec in containers):
         homes = [spec for spec in (*model.vectors, *discovery.global_specs) if spec.kind == "home" or (spec in discovery.global_specs and spec.kind in {"array", "matrix"})]
+    referred = {(spec.kind, spec.element, spec.row_type) for spec in containers if spec.parameter and spec.reference}
+    homes += [spec for spec in (*containers, *discovery.global_specs) if not spec.reference and spec not in homes and (spec.kind, spec.element, spec.row_type) in referred]
     # Local containers are cached the same way, plus their address: another call of the
     # function (recursion, a sibling call) holds a different object under the same name.
     # Parameters, range-for variables, and references are always re-read: they can name a
@@ -769,7 +772,7 @@ def _extraction_plan(
         *(f"set $pv_laddr_{name} = 0" for name in sorted(local_cached)),
         *(
             command for number, spec in enumerate(homes)
-            for command in (_home_commands(number, spec.name) if spec.kind != "home" else _home_commands(number, None))
+            for command in _home_commands(number, spec.name if spec in discovery.global_specs else None)
         ),
     ]
     # Once a loop line stops being traced (`MAX_LOOP_LINE_STOPS`), its writes mark nothing,
@@ -863,12 +866,12 @@ def _extraction_plan(
                 visible[spec.name] = spec
         commands: list[str] = []
         for spec in visible.values():
+            if spec in homes:
+                commands.extend(_home_commands(homes.index(spec), spec.name))
             if spec.kind == "home":
-                if spec in homes:
-                    commands.extend(_home_commands(homes.index(spec), spec.name))
                 continue
-            if _is_pointer(spec):
-                commands.extend(_length_commands(spec.name, [home.name for home in homes]))
+            if _is_pointer(spec) or (spec.parameter and spec.reference):
+                commands.extend(_length_commands(spec, [home.name for home in homes]))
             commands.extend(
                 _value_commands(
                     VECTOR_MARKER,
@@ -901,22 +904,24 @@ def _home_commands(number: int, name: str | None) -> list[str]:
     ]
 
 
-def _length_commands(name: str, homes: list[str]) -> list[str]:
-    """Set `$pv_rest` to the entries from pointer `name` to the end of the array it points into, 0
-    when it is none the trace has seen, and print that array's name (`@home <pointer> <array>`).
+def _length_commands(spec: ValueSpec, homes: list[str]) -> list[str]:
+    """Print the name of the array a pointer or reference stands for (`@home <parameter> <array>`),
+    and set `$pv_rest` to the entries from a pointer to that array's end, 0 when it is none the
+    trace has seen.
     A call that returned leaves its arrays' addresses to later ones, so the array seen last counts:
     the caller stopped right before this call."""
+    name = spec.name
     return [
         "set $pv_rest = 0",
         "set $pv_last = -1",
-        f"set $pv_at = (long long) {name}",
+        f"set $pv_at = (long long) {'&' if spec.reference else ''}{name}",
         *(
             command
             for number, home in enumerate(homes)
             for command in (
                 f"if $pv_at >= $pv_base_{number} && $pv_at < $pv_base_{number} + $pv_size_{number} && $pv_seen_{number} > $pv_last",
                 f"set $pv_last = $pv_seen_{number}",
-                f"set $pv_rest = ($pv_base_{number} + $pv_size_{number} - $pv_at) / (long long) sizeof(*{name})",
+                *([] if spec.reference else [f"set $pv_rest = ($pv_base_{number} + $pv_size_{number} - $pv_at) / (long long) sizeof(*{name})"]),
                 f"echo {HOME_MARKER} {name} {home}\\n",
                 "end",
             )
@@ -1769,6 +1774,9 @@ def _parse_step_block(
         return None
     line = int(frame_match.group(2))
     function_name = _frame_name(frame_match.group(0), frame_match.group(1).strip(), line, model)
+    stack = _parse_stack(stack_text, model)
+    if _LIBRARY_DESTRUCTOR.match(function_name) and stack:
+        function_name, line = str(stack[-1]["function"]), int(stack[-1]["line"])
     # An extra stop inside a one-line loop comes after the line's own declarations ran
     # (`for(int i = 0; ...)`), so its `i` is real, not garbage.
     repeat = REPEAT_MARKER in header
@@ -1853,13 +1861,14 @@ def _parse_step_block(
     return {
         "step": index,
         "event": "return" if leaving else "line",
-        **({"return_value": _serialize_cpp_value(returned, "return")} if returned else {}),
+        # A `string` prints in double quotes, a `char` in single ones: `"c"` and `'c'` are both kind str.
+        **({"return_value": {**_serialize_cpp_value(returned, "return"), **({"c_type": "string"} if re.match(r'(?:0x[0-9a-f]+ )?"', returned) else {})}} if returned else {}),
         "filename": "<user_code.cpp>",
         "function": function_name,
         "line": line,
         "locals": serialized,
         "globals": globals_,
-        "stack": _parse_stack(stack_text, model),
+        "stack": stack,
         "frame_address": int(address.group(1)) if address else None,
         "whole_stack": len(re.findall(r"^#\d", stack_text, re.MULTILINE)) < MAX_STACK_FRAMES,
         "stdout": stdout,
@@ -1916,6 +1925,11 @@ def _frame_name(frame_text: str, name: str, line: int, model: SourceModel | None
     return name
 
 
+# Newer GCC inlines `std::allocator<char>::~allocator()` where a function with a `string` ends, and
+# GDB then lists it as a call of its own, on the user's line.
+_LIBRARY_DESTRUCTOR = re.compile(r"(?:std|__gnu_cxx)::.*::~")
+
+
 def _parse_stack(text: str, model: SourceModel | None = None) -> list[dict[str, str | int]]:
     frames: list[dict[str, str | int]] = []
     # `args` keeps GDB's argument text so the recursion tree can label calls and tell
@@ -1926,7 +1940,7 @@ def _parse_stack(text: str, model: SourceModel | None = None) -> list[dict[str, 
     )
     for line in text.splitlines():
         match = pattern.search(line.strip())
-        if match:
+        if match and not _LIBRARY_DESTRUCTOR.match(match.group(2)):
             frame: dict[str, str | int] = {
                 "function": _frame_name(line, match.group(2).strip(), int(match.group(4)), model),
                 "line": int(match.group(4)),

@@ -60,8 +60,8 @@ def test_a_maze_of_numbers_named_g_is_a_grid_with_walls(maze: str) -> None:
     code = GRID_BFS.format(maze=maze, free="g[nr][nc] == 0", **DISTANCES)
     last = _drawn(code, "bfs", graph="g", queue="q", visited="seen", distance="seen")[-1]
     assert last["renderer"] == "grid" and {"row": 0, "column": 1} in last["walls"]
-    # Distances on the cells reached, the start's 0 included; a wall keeps its number.
-    assert last["rows"][0] == [0, 1, 4] and last["rows"][1] == [1, 2, 3]
+    # Distances on the cells reached, the start's 0 included; the wall's 1 would read as a distance.
+    assert last["rows"][0] == [0, "#", 4] and last["rows"][1] == [1, 2, 3]
     assert (0, 0) in _ticked(last) and (0, 1) not in _ticked(last)
 
 

@@ -12,6 +12,8 @@ import ast
 import re
 from typing import Any, Iterator, NamedTuple
 
+from .cpp_outline import cpp_outline
+
 MAX_STACK_SHOWN = 10
 # An entry with at most this many values (`(row, column, distance)`) is written out.
 MAX_TUPLE_SHOWN = 5
@@ -142,12 +144,10 @@ def _step_of(statement: ast.stmt) -> tuple[str | None, int]:
 def container_windows(source: str, language: str) -> dict[str, Window]:
     """Lists used as a stack or queue through index variables instead of `pop`: `st[top] = x`
     with a `top` that moves both ways, `q[head]` with a `head` that only moves on."""
-    # shortcut: Python only, and not a circular queue (`(rear + 1) % size`): those keep drawing the
-    # whole list. Extend when testers ask for them.
-    if language != "python":
-        return {}
+    # shortcut: not a circular queue (`(rear + 1) % size`), which keeps drawing the whole list.
+    # Extend when testers ask for it.
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(source) if language == "python" else cpp_outline(source)
     except (SyntaxError, ValueError):
         return {}
     first: dict[str, int] = {}
@@ -167,7 +167,7 @@ def container_windows(source: str, language: str) -> dict[str, Window]:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr in {"pop", "popleft", "insert", "appendleft", "remove"}:
                 popped.add(_reference(node.func.value))
-            elif node.func.attr == "append":
+            elif node.func.attr in {"append", "push_back"}:
                 grown.add(_reference(node.func.value))
         for body in (getattr(node, "body", None), getattr(node, "orelse", None)):
             if not isinstance(body, list):

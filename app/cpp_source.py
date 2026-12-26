@@ -131,6 +131,8 @@ class ValueSpec:
     end_inclusive: bool = True
     # Declared inside parentheses: a function parameter or a range-for variable.
     parameter: bool = False
+    # Declared with `&`: another name of a variable that lives elsewhere.
+    reference: bool = False
 
     def visible_at(self, line: int) -> bool:
         if line <= self.ready_line:
@@ -786,6 +788,7 @@ def _vector_declarations(
                             scope_end_line=index.line_of(scope_end),
                             end_inclusive=inclusive,
                             parameter=parameter_like,
+                            reference=(name_match.group(1) or "").startswith("&"),
                         )
                     )
                     if native and pointer:

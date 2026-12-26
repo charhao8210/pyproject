@@ -39,4 +39,6 @@ class DebugResponse(BaseModel):
     capped: list[dict[str, int]] = Field(default_factory=list)
     # Python: how many steps the program ran when that is more than the steps recorded.
     total_steps: int | None = None
+    # Its steps were no longer counted past `total_steps`.
+    more_steps: bool = False
     loop_stop_limit: int | None = None

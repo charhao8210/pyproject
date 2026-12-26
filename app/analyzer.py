@@ -7,7 +7,7 @@ from functools import lru_cache
 from typing import Any, Callable, Iterable
 
 from .cpp_outline import cpp_outline
-from .chooser import CHOICES, membership_names, neighbour_loops as _neighbour_loops, table_uses
+from .chooser import CHOICES, filled_in_loops, membership_names, neighbour_cells, neighbour_loops as _neighbour_loops, quick_pattern, row_loops, table_uses
 from .containers import (
     Entries, arranged, container_kinds, container_model, container_windows, entries_in_use, queue_companion,
 )
@@ -56,6 +56,10 @@ class AlgorithmProfile:
     membership: frozenset[str] = frozenset()
     # (queue, row variable, column variable) for every `r, c = q.popleft()` (`_popped_cells`).
     popped_cells: tuple[tuple[str, str, str], ...] = ()
+    # Names one step from another coordinate (`tx = x + dx[k]`): two of them are a neighbour cell.
+    neighbour_cells: frozenset[str] = frozenset()
+    # (table, row variable, first line, last line) of every `for row in m` (`chooser.row_loops`).
+    row_loops: tuple[tuple[str, str, int, int], ...] = ()
     # How many vertices a list graph has: None goes by the `n` in scope (C++, whose arrays have a
     # fixed size), 0 means every row of a Python list, else the one value `n` has in the trace.
     vertex_count: int | None = None
@@ -148,7 +152,8 @@ def analyze_execution(
 ) -> dict[str, Any]:
     """`choice` is what the user picked before Run (`chooser.CHOICES`): its views are drawn as
     picked instead of guessed, and a picked variable without data says so (`missing`).
-    `final_stdout` is the whole output when the last step stops before its line runs (C++)."""
+    `final_stdout` is the whole output, for the last step: it stops before its line runs (C++), and
+    a long Python program goes on after it."""
     decoded: dict[int, Any] = {}
     homes = [step.pop("homes", {}) for step in steps]
     scopes = [_decode_scope(step, decoded) for step in steps]
@@ -157,6 +162,7 @@ def analyze_execution(
     edge_ids = _edge_id_lists(source)
     uses = {name: use for name, use in table_uses(source, language).items() if name not in edge_ids}
     shapes = _runtime_shapes(scopes, edge_ids, uses, {grid for grid, _, _ in cell_subscripts})
+    recursive = False
     if language == "cpp":
         profile = _classify_cpp(source, shapes)
     else:
@@ -164,7 +170,10 @@ def analyze_execution(
         features = _FeatureVisitor()
         features.visit(tree)
         profile = _classify(features, shapes)
+        recursive = bool(features.recursive_functions)
     profile = _with_focus(profile, source, language)
+    if not recursive:
+        profile = _with_table(profile, source, language, scopes, uses)
     profile = replace(
         profile,
         subscripts=_subscripts(source),
@@ -173,6 +182,8 @@ def analyze_execution(
         table_uses=tuple(uses.items()),
         membership=membership_names(source, language),
         popped_cells=_popped_cells(source) if language == "python" else _cpp_popped_cells(source),
+        neighbour_cells=neighbour_cells(source, language),
+        row_loops=row_loops(source, language),
         vertex_count=_vertex_count(scopes) if language == "python" else None,
     )
     kinds = container_kinds(source, language)
@@ -198,11 +209,15 @@ def analyze_execution(
     ]
     renamed = _add_fields(fields, steps, scopes)
     plan = _choice_plan(chosen, scopes, catalog, uses) if chosen else None
-    if plan and chosen["algorithm"] == "sorting" and plan["renderer"] == "array":
+    if plan and chosen["algorithm"] == "sorting" and (plan["renderer"] != "grid" or _holds_words(scopes, plan["name"])):
         # Merge sort that returns new lists: the picked array never changes, the merge happens
         # in `result` (user's choice 2026-11-23, mockup merge-mock.png option A).
         plan["merge"] = _merge_pattern(source)
-        if plan["merge"]:
+        # Quicksort that joins new lists: `small + [p] + big` as one row (user's choice 2026-12-26).
+        plan["quick"] = None if plan["merge"] else quick_pattern(source, language)
+        if plan["merge"] or plan["quick"]:
+            # Numbers are bars, words cells; words of one length would otherwise be a grid.
+            plan["row_renderer"] = "array" if plan["renderer"] == "array" else "cells"
             plan["renderer"] = "merge"
     if plan:
         profile = replace(profile, kind=chosen["algorithm"], name=plan["label"], renderer=plan["renderer"], confidence=1.0, evidence=())
@@ -236,7 +251,7 @@ def analyze_execution(
         if any(view["renderer"] == "recursion_tree" for view in catalog)
         else (None, [])
     )
-    if plan and plan.get("merge") and recursion_tree:
+    if plan and plan["renderer"] == "merge" and recursion_tree:
         plan["call_labels"] = {node["id"]: node["label"] for node in recursion_tree["nodes"] if node["parent"] is not None}
 
     ranges = loop_ranges(source, language)
@@ -244,7 +259,8 @@ def analyze_execution(
     inputs = input_values(source, language, steps)
     extents = _grid_extents(scopes)
     for name, length in _shown_lengths(steps, scopes, source_lines, language, ranges).items():
-        extents[name] = (max(extents.get(name, (0, 0))[0], length), 0)
+        height, width = extents.get(name, (0, 0))
+        extents[name] = (max(height, length), width)
     picked_tables = tuple(name for name in ((plan or {}).get("visited"), (plan or {}).get("distance")) if name)
     profile = replace(profile, reached_rules=_reached_rules(scopes, picked_tables))
     visited_names = ("vis", "visited", "seen", (plan or {}).get("visited") or "")
@@ -385,13 +401,15 @@ def _mark_words(scopes: list[dict[str, Any]], tables: set[str]) -> None:
 
 def _names_in_scope(name: str, homes: list[dict[str, str]], scopes: list[dict[str, Any]]) -> list[str]:
     """The name of a picked C++ array at every step: `nums` of `main` is `arr` inside
-    `bubble(int arr[], int n)`, and a picked `arr` is `nums` outside, when it is always that one."""
+    `bubble(int arr[], int n)`, and a picked `arr` is outside the array it last stood for (before
+    the first call, the one it always stands for)."""
     owners = {home for links in homes for home, parameter in links.items() if parameter == name}
-    other = owners.pop() if len(owners) == 1 else None
-    return [
-        name if name in scope else next((known for known in (links.get(name), other) if known in scope), name)
-        for links, scope in zip(homes, scopes)
-    ]
+    owner = owners.pop() if len(owners) == 1 else None
+    names = []
+    for links, scope in zip(homes, scopes):
+        owner = next((home for home, parameter in links.items() if parameter == name), owner)
+        names.append(name if name in scope else next((known for known in (links.get(name), owner) if known in scope), name))
+    return names
 
 
 def _shown_scope(renderer: str, scope: dict[str, Any], held: dict[str, Any]) -> dict[str, Any]:
@@ -846,18 +864,58 @@ def _cpp_popped_cells(source: str) -> tuple[tuple[str, str, str], ...]:
 
 
 def _with_focus(profile: AlgorithmProfile, source: str, language: str) -> AlgorithmProfile:
-    """Point a generic array profile at the array its loops write, not the input. A Python table
-    program too: transposing `m` into `t` draws `t`."""
-    table = profile.kind == "matrix_processing" and language == "python"
-    if profile.name not in GENERIC_ARRAY_PROFILES and not table:
+    """Point a generic array profile at the array its loops write, not the input."""
+    focus = _loop_written_arrays(source, language) if profile.name in GENERIC_ARRAY_PROFILES else ()
+    return replace(profile, focus=focus) if focus else profile
+
+
+# `t[r][c]`, with a column that is not always the same one (`pairs[i][0]`).
+_BY_COLUMN = re.compile(r"\b([A-Za-z_]\w*)\s*\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*\[(?!\s*-?\d+\s*\])")
+_DIRECTION_NAMES = frozenset({"dirs", "dir", "directions", "direction", "delta", "deltas", "moves", "steps"})
+
+
+def _is_ragged(value: Any) -> bool:
+    """A list of lists, whose rows may differ in length (Pascal's triangle)."""
+    return type(value) is list and any(value) and all(type(row) is list and not any(isinstance(cell, (list, dict)) for cell in row) for row in value)
+
+
+def _with_table(
+    profile: AlgorithmProfile, source: str, language: str, scopes: list[dict[str, Any]], uses: dict[str, str]
+) -> AlgorithmProfile:
+    """Draw the table the loops fill (transposing `m` into `t` draws `t`), or the one they only
+    read: a row of it (`for row in t`) is a list too, which alone looks like an array program."""
+    if profile.kind not in ({"matrix_processing"} if language == "cpp" else {"matrix_processing", "sorting", "array_processing"}):
         return profile
-    focus = _loop_written_arrays(source, language)
-    if table:
-        tables = {grid for grid, _, _ in _cell_subscripts(source)}
-        focus = tuple(name for name in focus if name in tables)
-    if not focus:
+    by_column = set(_BY_COLUMN.findall(source))
+    tables: dict[str, None] = {}
+    lists: set[str] = set()
+    for scope in scopes:
+        for name, value in scope.items():
+            if name in tables or name in lists or not isinstance(value, list):
+                continue
+            if _is_numeric_array(value) and not _is_ragged(value) or _is_bool_list(value):
+                lists.add(name)
+            elif _is_ragged(value) and uses.get(name) not in {"neighbours", "matrix"} and name.lower() not in FRONTIER_NAMES | _DIRECTION_NAMES | {"vis", "visited", "seen"}:
+                # Rows of two are (value, label) pairs unless the code reads them as `t[r][c]`.
+                if name in by_column or max(map(len, value)) >= 3:
+                    tables[name] = None
+    filled = filled_in_loops(source, language)
+    indexed = _loop_written_arrays(source, language)
+    first = next((name for name in filled if name in tables or (name in lists and name in indexed)), None)
+    if first in tables:
+        focus = tuple(name for name in filled if name in tables)
+    elif first is None and tables and profile.kind != "matrix_processing":
+        # `a.sort()` is about `a`, unless `a` was collected from the table or is a row of it.
+        ordered = {name for pair in re.findall(r"\b(\w+)\s*\.\s*sort\s*\(|\bsorted\s*\(\s*(\w+)", source) for name in pair}
+        if any(name in lists and name not in filled and not re.search(rf"\bfor\b[^:\n]*\b{name}\b[^:\n]*\bin\b", source) for name in ordered):
+            return profile
+        focus = tuple(tables)
+    else:
         return profile
-    return replace(profile, focus=focus)
+    return replace(
+        profile, kind="matrix_processing", name="Matrix processing", renderer="grid", confidence=0.7,
+        evidence=("2D state", "indexed matrix access"), focus=focus,
+    )
 
 
 def _loop_written_arrays(source: str, language: str) -> tuple[str, ...]:
@@ -965,13 +1023,18 @@ def _chosen_model(
             return {"renderer": renderer, "ready": False}
         return {"renderer": renderer, "ready": True, **recursion_state}
     if renderer == "merge":
-        return _merge_visualization(plan, profile, scope, step, extents, recursion_state)
+        return _merge_visualization(plan, profile, scope, step, extents, recursion_state, language)
     view = {"renderer": renderer, "variable": name}
     return _view_model(view, profile, scope, step, recursion_state, language, extents, line_text)
 
 
 # `result.append(left[i])`: a list filled from another one, entry by entry.
 _MERGE_PUSH = re.compile(r"\b(\w+)\s*\.\s*(?:append|push_back|emplace_back)\s*\(\s*(\w+)\s*\[\s*(\w+)\s*\]\s*\)")
+
+
+def _holds_words(scopes: list[dict[str, Any]], name: str) -> bool:
+    values = [scope[name] for scope in scopes if scope.get(name)]
+    return bool(values) and all(isinstance(value, list) and all(isinstance(item, str) for item in value) for value in values)
 
 
 def _merge_pattern(source: str) -> dict[str, Any] | None:
@@ -993,10 +1056,13 @@ def _merge_visualization(
     step: dict[str, Any],
     extents: dict[str, tuple[int, int]],
     recursion_state: dict[str, Any] | None,
+    language: str,
 ) -> dict[str, Any]:
-    """The two halves being merged and the list they go into, one bar row each; before both
+    """The two halves being merged and the list they go into, one row of bars or cells each; before both
     halves exist, the picked array of this call alone. Entries a half has already given to the
     merged list (below its index) are `done`."""
+    if plan["quick"]:
+        return _quick_visualization(plan, profile, scope, step, extents, recursion_state, language)
     merge = plan["merge"]
     merging = all(isinstance(scope.get(name), list) for name, _ in merge["parts"])
     if merging:
@@ -1009,7 +1075,10 @@ def _merge_visualization(
         rows = [(plan["name"], None)]
     models = []
     for name, index in rows:
-        row = _array_visualization(scope, profile, name, extents)
+        if plan["row_renderer"] == "cells":
+            row = _cells_visualization(scope, profile, name, language, extents)
+        else:
+            row = _array_visualization(scope, profile, name, extents)
         if not row.get("ready"):
             continue
         if merging:
@@ -1031,10 +1100,43 @@ def _merge_visualization(
         "rows": models,
         "uses": _unique_names([name for row in models for name in row.get("uses", [row["name"]])]),
     }
+    return _with_call(model, plan, recursion_state)
+
+
+def _with_call(model: dict[str, Any], plan: dict[str, Any], recursion_state: dict[str, Any] | None) -> dict[str, Any]:
     label = (plan.get("call_labels") or {}).get((recursion_state or {}).get("current"))
-    if label:
-        model["call"] = label
-    return model
+    return {**model, "call": label} if label else model
+
+
+def _quick_visualization(
+    plan: dict[str, Any],
+    profile: AlgorithmProfile,
+    scope: dict[str, Any],
+    step: dict[str, Any],
+    extents: dict[str, tuple[int, int]],
+    recursion_state: dict[str, Any] | None,
+    language: str,
+) -> dict[str, Any]:
+    """`small`, `p` and `big` side by side, as the call joins them, each entry named after its part
+    (`groups`); the list of this call before it is split."""
+    parts = plan["quick"]["parts"]
+    inside = step.get("function") == plan["quick"]["function"]
+    whole = plan["quick"]["whole"] if inside and plan["quick"]["whole"] in scope else plan["name"]
+    held = [scope.get(name) for name in parts]
+    split = inside and isinstance(held[0], list) and held[1] is not None and isinstance(held[2], list)
+    if split:
+        entries = [(part, item) for part, value in zip(parts, held) for item in (value if isinstance(value, list) else [value])]
+        whole = f"{parts[0]} + {parts[1] if isinstance(held[1], list) else f'[{parts[1]}]'} + {parts[2]}"
+        scope, extents = {whole: [item for _, item in entries]}, {}
+    if plan["row_renderer"] == "cells":
+        row = _cells_visualization(scope, profile, whole, language, extents)
+    else:
+        row = _array_visualization(scope, profile, whole, extents)
+    if not row.get("ready"):
+        return {"renderer": "merge", "ready": False}
+    if split:
+        row.update(uses=list(parts), groups=[part for part, _ in entries], pivot=parts[1])
+    return _with_call({"renderer": "merge", "ready": True, "name": plan["name"], "rows": [row], "uses": row["uses"]}, plan, recursion_state)
 
 
 def _chosen_companion(plan: dict[str, Any], scope: dict[str, Any], line_text: str, language: str) -> dict[str, Any] | None:
@@ -1260,6 +1362,10 @@ def _mark_writes(
             _mark_writes(row, old_rows.get(row["name"]), scope, previous_scope)
         return
     if renderer not in {"grid", "array", "cells", "stack", "queue", "linked_list"}:
+        return
+    if "groups" in model:
+        # `small` growing by one moves everything after it: nothing there was written.
+        model["written"] = []
         return
     if renderer == "linked_list":
         # Nodes by identity: a new node is `added` (the first one too), a changed value written.
@@ -1805,10 +1911,14 @@ def _grid_visualization(
     `cell_subscripts` (`a[rr][cc]` in the code) mark the current cell of a drawn grid.
     `land`: wall characters the search walks on (`_land_characters`), drawn as cells."""
     if name is None:
-        # A character map (the maze, the board) is the grid; tables beside it only mark it.
-        grid_name, grid = _character_map(scope)
+        # A character map (the maze, the board) is the grid; tables beside it only mark it. In a
+        # table program the table is, not a list of words (`cmd = input().split()`).
+        focus = profile.focus if profile and profile.kind == "matrix_processing" else ()
+        grid_name, grid = _find_grid(scope, focus) if focus else (None, None)
         if grid is None:
-            grid_name, grid = _find_grid(scope, profile.focus if profile and profile.kind == "matrix_processing" else ())
+            grid_name, grid = _character_map(scope)
+        if grid is None and not focus:
+            grid_name, grid = _find_grid(scope)
     else:
         value = scope.get(name)
         # A picked map half-way through `cin >> a[i][j]` has a short last row; draw it filling
@@ -1834,7 +1944,9 @@ def _grid_visualization(
         width = max((len(row) for row in [*map_rows, *table_rows]), default=0)
         rows = [
             [
-                _cell(map_rows, row, column, "\0")
+                # A number maze's wall (`1`) would read as a distance among the distances.
+                "#" if (row, column) in walls and filled and blocked
+                else _cell(map_rows, row, column, "\0")
                 if (row, column) in walls or not filled
                 else _cell(table_rows, row, column, 0)
                 for column in range(width)
@@ -1846,11 +1958,12 @@ def _grid_visualization(
     # The largest part used anywhere in the trace keeps the grid one size from start to end,
     # including while the input is still being read into it.
     used = [(extents or {}).get(variable, (0, 0)) for variable in names]
-    blank = "\0" if any(isinstance(cell, str) for row in rows for cell in row) or not rows else 0
-    target_height = max([len(rows), *(height for height, _ in used)])
-    target_width = max([max((len(row) for row in rows), default=0), *(width for _, width in used)])
+    # Cells the program does not have yet are left blank, and `size` says how much it has.
+    size = [len(rows), max((len(row) for row in rows), default=0)]
+    target_height = max([size[0], *(height for height, _ in used)])
+    target_width = max([size[1], *(width for _, width in used)])
     rows = [
-        list(row) + [blank] * (target_width - len(row))
+        list(row) + ["\0"] * (target_width - len(row))
         for row in rows + [[] for _ in range(target_height - len(rows))]
     ]
     full_height = len(rows)
@@ -1889,17 +2002,23 @@ def _grid_visualization(
     drawn = {*names, visited_name}
     frontier_name, frontier = _frontier_cells(scope, row_count, column_count, None if picks is None else picks.get("frontier", ""))
     # So does the cell taken out of the queue, `r, c = q.popleft()`.
-    indexed = [(row, column) for queue_name, row, column in (profile.popped_cells if profile else ()) if queue_name == frontier_name]
-    indexed += [(row, column) for grid, row, column in cell_subscripts if grid in drawn]
-    active, active_names, coordinates, pairs = _active_cells(scope, row_count, column_count, indexed, guess=picks is None)
+    popped = [(row, column) for queue_name, row, column in (profile.popped_cells if profile else ()) if queue_name == frontier_name]
+    indexed = [*popped, *((row, column) for grid, row, column in cell_subscripts if grid in drawn)]
+    code_roles = {
+        (row, column): "current" if (row, column) in popped else "candidate"
+        for row, column in indexed if (row, column) in popped or (profile and {row, column} <= profile.neighbour_cells)
+    }
+    active, active_names, coordinates, pairs = _active_cells(scope, row_count, column_count, indexed, guess=picks is None, code_roles=code_roles)
     queue = scope.get(frontier_name) if frontier_name else None
+    current_row, row_name = _current_row(step, profile, grid_name)
     return {
         "renderer": "grid",
         "ready": True,
         "name": grid_name,
         # The queue only boxes cells; its order is in Variables (the user's choice 2026-11-19).
-        "uses": _unique_names([*names, visited_name, *active_names]),
+        "uses": _unique_names([*names, visited_name, *active_names, row_name]),
         "rows": rows,
+        **({"current_row": current_row} if current_row is not None else {}),
         "walls": [
             {"row": row, "column": column}
             for row, column in sorted(walls)
@@ -1918,8 +2037,21 @@ def _grid_visualization(
             else None
         ),
         "truncated": full_height > MAX_VISUAL_ROWS or full_width > MAX_VISUAL_COLUMNS,
+        **({"size": size} if size[0] < row_count or size[1] < column_count else {}),
         "event": step.get("event"),
     }
+
+
+def _current_row(step: dict[str, Any], profile: AlgorithmProfile | None, grid_name: str | None) -> tuple[int | None, str | None]:
+    """Which row of the drawn table `for row in m` is at, and the variable holding it: found by
+    the row itself, since two rows can hold the same numbers."""
+    variables = {**step.get("globals", {}), **step.get("locals", {})}
+    held = [row.get("object_id") for row in (variables.get(grid_name) or {}).get("items", [])]
+    for table, name, first, last in profile.row_loops if profile else ():
+        row = (variables.get(name) or {}).get("object_id")
+        if table == grid_name and first <= (step.get("line") or 0) <= last and row is not None and row in held:
+            return held.index(row), name
+    return None, None
 
 
 WALL_CHARACTERS = frozenset("#*")
@@ -2646,7 +2778,7 @@ def _find_grid(scope: dict[str, Any], focus: tuple[str, ...] = ()) -> tuple[str 
     )
     for name, value in candidates:
         # A queue of (row, col) pairs is the frontier drawn on a grid, not the grid itself.
-        if _is_grid(value) and name.lower() not in {"vis", "visited", "seen"} | FRONTIER_NAMES:
+        if (_is_grid(value) or (focus and _is_ragged(value))) and name.lower() not in {"vis", "visited", "seen"} | FRONTIER_NAMES:
             return name, value
     return None, None
 
@@ -2834,6 +2966,7 @@ def _active_cells(
     columns: int,
     indexed: Iterable[tuple[str, str]] = (),
     guess: bool = True,
+    code_roles: dict[tuple[str, str], str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[str], list[list[str]]]:
     """Cells the code is at (`row, col`, a pair `cur`), the names it read them from, a
     readout per coordinate pair (`row,col = (0, 1)`), also for one off the grid (`nr = -1`),
@@ -2842,7 +2975,8 @@ def _active_cells(
 
     `indexed` pairs come from the code (`a[rr][cc]`): they mark in the code's order whatever
     their names, and a name pattern below with the same two names is not used. Without `guess`
-    (an algorithm was picked) they are the only ones."""
+    (an algorithm was picked) they are the only ones. `code_roles`: which of them the code itself
+    shows to be the cell taken from the queue, or one step from another cell."""
     # Code that walks with (c, r) uses c for the row, so nc/nr follow that order.
     new_cell = ("nc", "nr") if "c" in scope and "r" in scope else ("nr", "nc")
     patterns = (
@@ -2857,7 +2991,10 @@ def _active_cells(
     )
     roles = {frozenset(pattern[:2]): pattern[2] for pattern in patterns}
     # `grid[x][y]` and `dist[x][y]` name one pair: one readout.
-    by_code = [(row, column, roles.get(frozenset((row, column)), "current")) for row, column in dict.fromkeys(indexed)]
+    by_code = [
+        (row, column, (code_roles or {}).get((row, column)) or roles.get(frozenset((row, column)), "current"))
+        for row, column in dict.fromkeys(indexed)
+    ]
     taken = {frozenset(pair[:2]) for pair in by_code}
     patterns = (*by_code, *(pattern for pattern in patterns if guess and frozenset(pattern[:2]) not in taken))
     cells: list[dict[str, Any]] = []

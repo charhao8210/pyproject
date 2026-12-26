@@ -324,11 +324,11 @@ def test_the_outline_keeps_the_shape_of_the_program() -> None:
     if a[0] and (not s.empty()):
         return 1
     elif a[1]:
-        a[1]
+        a[1] -= 1
     else:
         return -1
     while unknown:
-        a[0]
+        a[0] += 1
     b = (1, 2)
     c = 3
     vis[b[0]] = True

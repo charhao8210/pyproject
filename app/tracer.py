@@ -1,24 +1,21 @@
 from __future__ import annotations
 
-import bisect as _bisect
 import builtins
-import collections as _collections
 import dis
-import functools as _functools
-import heapq as _heapq
+import importlib
 import io
-import math as _math
 import sys
+import traceback
 from types import FrameType, SimpleNamespace
 from typing import Any, Callable
 
 from .serializer import SerializationContext, serialize_locals, serialize_value
-from .validator import MODULE_MEMBERS, SAFE_IMPORT_MESSAGE
+from .validator import MODULE_MEMBERS, SAFE_BUILTIN_NAMES, is_special
 
 
 USER_FILENAME = "<user_code>"
-# Steps recorded and shown. A Python program may run on for up to MAX_RUN_STEPS steps
-# (the user's choice), so it still finishes and the page says how many steps it took.
+# Steps recorded and shown. Past them a Python program runs on with its steps counted, and past
+# MAX_RUN_STEPS uncounted, at full speed until it ends or the time limit does (the user's choice).
 DEFAULT_MAX_STEPS = 5_000
 MAX_RUN_STEPS = 50_000
 MAX_STDOUT_LENGTH = 100_000
@@ -63,67 +60,6 @@ class CappedOutput(io.TextIOBase):
         return "".join(self._parts) + suffix
 
 
-SAFE_BUILTIN_NAMES = {
-    "abs",
-    "all",
-    "any",
-    "bool",
-    "chr",
-    "dict",
-    "divmod",
-    "enumerate",
-    "filter",
-    "float",
-    "format",
-    "frozenset",
-    "int",
-    "isinstance",
-    "issubclass",
-    "iter",
-    "len",
-    "list",
-    "map",
-    "max",
-    "min",
-    "next",
-    "object",
-    "ord",
-    "pow",
-    "print",
-    "range",
-    "repr",
-    "reversed",
-    "round",
-    "set",
-    "slice",
-    "sorted",
-    "str",
-    "sum",
-    "super",
-    "tuple",
-    "type",
-    "zip",
-    "BaseException",
-    "Exception",
-    "ArithmeticError",
-    "AssertionError",
-    "AttributeError",
-    "EOFError",
-    "IndexError",
-    "KeyError",
-    "LookupError",
-    "NameError",
-    "NotImplementedError",
-    "OverflowError",
-    "RuntimeError",
-    "StopIteration",
-    "TypeError",
-    "ValueError",
-    "ZeroDivisionError",
-    "__build_class__",
-}
-
-
 def _safe_builtins(
     input_stream: io.TextIOBase,
     output: CappedOutput,
@@ -139,11 +75,19 @@ def _safe_builtins(
             raise EOFError("EOF when reading a line")
         return line.rstrip("\r\n")
 
+    def safe_getattr(value: object, name: str, *default: object) -> Any:
+        if is_special(name):
+            raise AttributeError(f"網站不支援用 getattr 讀 {name}")
+        return getattr(value, name, *default)
+
+    def safe_hasattr(value: object, name: str) -> bool:
+        return not is_special(name) and hasattr(value, name)
+
     # Only the listed members, so `from math import sys`-style reach into a module's own
     # imports is impossible (the validator checks the same list).
     modules = {
-        name: SimpleNamespace(**{member: getattr(module, member) for member in MODULE_MEMBERS[name] if hasattr(module, member)})
-        for name, module in {"heapq": _heapq, "bisect": _bisect, "collections": _collections, "functools": _functools, "math": _math}.items()
+        name: SimpleNamespace(**{member: getattr(module, member) for member in members if hasattr(module, member)})
+        for name, members in MODULE_MEMBERS.items() if name != "sys" for module in [importlib.import_module(name)]
     }
     modules["sys"] = safe_sys
 
@@ -155,11 +99,12 @@ def _safe_builtins(
         level: int = 0,
     ) -> SimpleNamespace:
         del globals, locals
-        if level != 0 or name not in modules or any(member not in MODULE_MEMBERS[name] for member in fromlist or ()):
-            raise ImportError(SAFE_IMPORT_MESSAGE)
+        if level != 0 or name not in modules or any(member not in {*MODULE_MEMBERS[name], "*"} for member in fromlist or ()):
+            raise ImportError(f"網站不支援 import {name}")
         return modules[name]
 
     allowed["input"] = safe_input
+    allowed["getattr"], allowed["hasattr"] = safe_getattr, safe_hasattr
     allowed["__import__"] = safe_import
     allowed["exit"] = allowed["quit"] = _exit
     return allowed
@@ -185,6 +130,7 @@ class ExecutionTracer:
         self.max_recorded = max_steps if max_recorded is None else max_recorded
         # Steps the program ran past `max_recorded`: counted, never snapshotted.
         self.skipped = 0
+        self.uncounted = False
         self.steps: list[dict[str, Any]] = []
         self.stopped = False
         self.on_step = on_step
@@ -207,8 +153,11 @@ class ExecutionTracer:
                 return self.trace
 
         if len(self.steps) + self.skipped >= self.max_steps - 1:
-            if len(self.steps) < self.max_recorded:
-                self._append_stopped_step(frame)
+            if len(self.steps) >= self.max_recorded:
+                self.uncounted = True
+                sys.settrace(None)
+                return None
+            self._append_stopped_step(frame)
             self.stopped = True
             raise StepLimitExceeded
 
@@ -349,7 +298,11 @@ def trace_code(
     input_buffer = io.BytesIO(stdin_text.encode("utf-8"))
     input_stream = io.TextIOWrapper(input_buffer, encoding="utf-8", newline=None)
     # The tracer keeps its own recursion limit (MAX_RECURSION_DEPTH), so setrecursionlimit does nothing.
-    safe_sys = SimpleNamespace(stdin=input_stream, exit=_exit, setrecursionlimit=lambda limit: None)
+    # What a program writes to stderr is not part of its output, as on an online judge.
+    safe_sys = SimpleNamespace(
+        stdin=input_stream, stdout=output, stderr=CappedOutput(), exit=_exit, maxsize=sys.maxsize,
+        setrecursionlimit=lambda limit: None,
+    )
     tracer = ExecutionTracer(output, max_steps, on_step=on_step, max_recorded=max_recorded)
     namespace: dict[str, Any] = {
         "__name__": "__main__",
@@ -376,7 +329,11 @@ def trace_code(
     except BaseException as exception:
         status = "exception"
         error = _exception_info(type(exception), exception)
-        if not tracer.skipped:
+        if tracer.skipped:
+            # No recorded step shows where it happened.
+            lines = [line for frame, line in traceback.walk_tb(exception.__traceback__) if frame.f_code.co_filename == USER_FILENAME]
+            error.update({"line": str(lines[-1])} if lines else {})
+        else:
             _ensure_unhandled_exception_is_last(tracer.steps, error, output.getvalue())
     finally:
         sys.settrace(old_trace)
@@ -388,9 +345,12 @@ def trace_code(
         "steps": tracer.steps,
         "status": status,
         "error": error,
+        # All of it, also what was printed after the last recorded step.
+        "stdout": output.getvalue(),
     }
     if tracer.skipped:
         result["total_steps"] = len(tracer.steps) + tracer.skipped
+        result["more_steps"] = tracer.uncounted
     return result
 
 

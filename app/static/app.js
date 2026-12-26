@@ -69,6 +69,7 @@ const state = {
     // Slot → candidate variable names for the code in the editor (`/api/candidates`), and
     // the ones with a real sign they fill it (`likely`), which pre-fill optional slots.
     candidates: {},
+    computedFirst: [],
     likely: {},
     candidatesTimer: null,
     // Language auto-switch: the code before a paste, the debounce timer, the last switch (for
@@ -296,7 +297,10 @@ elements.editor.addEventListener("paste", () => {
 });
 elements.editor.addEventListener("input", () => {
     // Line numbers in an old error no longer match once the code is edited.
-    if (state.editorErrors?.length) state.editorErrors = [];
+    if (state.editorErrors?.length) {
+        state.editorErrors = [];
+        setMessage("");
+    }
     renderEditorHighlight();
     saveDrafts();
     scheduleCandidates();
@@ -493,6 +497,7 @@ function setLanguage(nextLanguage, code = null, fromDraft = elements.editor.valu
     renderEditorHighlight();
     resetTraceView();
     state.candidates = {};
+    state.computedFirst = [];
     state.candidatesCode = null;
     state.likely = {};
     state.maps = [];
@@ -572,7 +577,7 @@ function renderChooserSlots() {
     elements.chooserVariables.hidden = !slots.length;
     const taken = new Set();
     elements.chooserSlots.replaceChildren(...slots.flatMap(({slot, question, hint, optional}) => {
-        const names = state.candidates[slot] || [];
+        const names = (state.choice.algorithm === "array" ? state.computedFirst : state.candidates[slot]) || [];
         // A maze has no vertices to light, so the row is left out (graph is set by the row above).
         if (slot === "current" && (state.maps || []).includes(state.choice.variables.graph)) {
             state.choice.variables[slot] = "";
@@ -662,6 +667,7 @@ async function refreshCandidates() {
         const payload = await response.json();
         if (code !== elements.editor.value || language !== state.language) return;
         state.candidates = payload.slots || {};
+        state.computedFirst = payload.computed_first || [];
         state.candidatesCode = code;
         state.likely = payload.likely || {};
         state.maps = payload.maps || [];
@@ -1139,13 +1145,14 @@ async function runCode() {
         }
 
         if (payload.status === "completed") {
-            setStatus("success", payload.total_steps ? `${payload.steps.length} / ${payload.total_steps} steps` : `${payload.steps.length} steps`);
+            const total = payload.total_steps ? ` / ${payload.total_steps}${payload.more_steps ? "+" : ""}` : "";
+            setStatus("success", `${payload.steps.length}${total} steps`);
         } else if (payload.status === "exception") {
             setStatus("error", payload.error?.type || "Exception");
         } else if (payload.status === "timeout") {
             setStatus("error", "TLE · time limit");
         } else {
-            setStatus("error", "TLE · step limit");
+            setStatus("error", "Too many steps");
         }
     } catch (error) {
         setStatus("error", "Cannot run");
@@ -2038,10 +2045,13 @@ function renderRuntimeMessage(step) {
     }
     const {type, message} = step.exception;
     if (lineProblem(step) === "timeout") {
-        const reason = type === "StepLimitExceeded"
-            ? "the program was stopped after the step limit"
-            : message || "the program ran too long";
-        setMessage(`TLE at line ${step.line}: ${reason}. This is where it was running when it stopped.\n`
+        if (type === "StepLimitExceeded") {
+            // The step limit is the page's own, and says nothing about the time limit of a judge.
+            setMessage(`步數太多，停在第 ${step.line} 行，只顯示前 ${state.result.steps.length} 步。`
+                + "這不代表會 TLE：可能是無窮迴圈，也可能只是測資太大，請用更小的測資。", "tle");
+            return;
+        }
+        setMessage(`TLE at line ${step.line}: ${message || "the program ran too long"}. This is where it was running when it stopped.\n`
             + (type === "TimeoutError" ? "這個時間包含記錄每一步，程式本身不一定這麼慢。" : "")
             + `只顯示到停止前的 ${state.result.steps.length} 步，請用更小的測資。`, "tle");
         return;
@@ -2057,15 +2067,18 @@ function renderRuntimeMessage(step) {
 // says how the rest of the run ended.
 function hiddenStepsNote(step) {
     const result = state.result;
-    if (!result?.total_steps || step !== result.steps[result.steps.length - 1]) return null;
+    if (!result || step !== result.steps[result.steps.length - 1]) return null;
     const shown = `只顯示前 ${result.steps.length} 步`;
-    if (result.status === "step_limit") {
-        return {kind: "tle", text: `${shown}；程式執行超過 ${result.total_steps} 步仍未結束，已停止（TLE）。`};
+    if (result.status === "timeout") {
+        return {kind: "tle", text: `TLE：${shown}；程式超過時間限制還沒結束，已停止。可能是無窮迴圈，也可能只是測資太大。`};
     }
+    if (!result.total_steps) return null;
     if (result.status === "exception") {
-        return {kind: "error", text: `${shown}；程式執行到第 ${result.total_steps} 步時發生 RE：${result.error.type}: ${result.error.message}`};
+        const when = result.more_steps ? `超過 ${result.total_steps} 步後` : `到第 ${result.total_steps} 步時`;
+        const where = result.error.line ? `在第 ${result.error.line} 行` : "";
+        return {kind: "error", text: `${shown}；程式執行${when}${where}發生 RE：${result.error.type}: ${result.error.message}`};
     }
-    return {kind: "note", text: `${shown}；程式共執行 ${result.total_steps} 步後正常結束。想看完整過程請用更小的測資。`};
+    return {kind: "note", text: `${shown}；程式共執行${result.more_steps ? "超過" : ""} ${result.total_steps} 步，正常結束，輸出是完整的。想看完整過程請用更小的測資。`};
 }
 
 function renderAlgorithmProfile(profile) {
@@ -2105,8 +2118,8 @@ function renderAlgorithm(visualization) {
     }
     if ("waiting" in visualization) {
         renderAlgorithmWaiting(visualization.renderer === "recursion_tree"
-            ? `還沒有遞迴呼叫，請往後拉步驟（第 ${visualization.first_step} 步開始有）。`
-            : `${visualization.waiting} 還沒有資料，請往後拉步驟（第 ${visualization.first_step} 步開始有）。`);
+            ? `還沒有遞迴呼叫，請往後拉步驟（第 ${visualization.first_step + 1} 步開始有）。`
+            : `${visualization.waiting} 還沒有資料，請往後拉步驟（第 ${visualization.first_step + 1} 步開始有）。`);
         return;
     }
     if ("missing" in visualization) {
@@ -2267,14 +2280,16 @@ function renderGridAlgorithm(view) {
     const meta = document.createElement("div");
     meta.className = "algorithm-meta";
     const dimensions = document.createElement("span");
-    dimensions.textContent = `${view.name || "grid"}, ${rows.length} × ${columns}${view.truncated ? ", clipped" : ""}`;
+    // The drawing has its final size from the start; the text says how much the program has now.
+    const [height, width] = view.size || [rows.length, columns];
+    dimensions.textContent = `${view.name || "grid"}, ${height} × ${width}${view.truncated ? ", clipped" : ""}`;
     addViewState(dimensions, view);
     // Only the marks this step really has are explained.
     const marked = (cells) => (cells || []).some((row) => (Array.isArray(row) ? row.some(Boolean) : Boolean(row)));
     const legend = [
         ["visited", "Visited", marked(view.visited)],
         ["frontier", "Frontier", marked(view.frontier)],
-        ["active", "Current", marked(view.active)],
+        ["active", "Current", marked(view.active) || view.current_row !== undefined],
         ["written", "Changed", marked(view.written)],
         ["wall", "Blocked", marked(view.walls)],
     ].filter(([, , shown]) => shown).map(([kind, label]) => [kind, label]);
@@ -2330,6 +2345,7 @@ function renderGridAlgorithm(view) {
             if (walls.has(key)) cell.classList.add("wall");
             if (visited.has(key)) cell.classList.add("visited");
             if (frontier.has(key)) cell.classList.add("frontier");
+            if (rowIndex === view.current_row) cell.classList.add("scan");
             if (active.has(key)) cell.classList.add(active.get(key));
             if (written.has(key)) cell.classList.add("written");
             cell.textContent = gridCellText(value);
@@ -2539,7 +2555,13 @@ function renderMergeAlgorithm(view) {
         elements.algorithmView = part;
         state.drawingKey = `${key}:merge${rows.length}:${index}`;
         try {
-            renderArrayAlgorithm({...row, scale, columns, carried: row.carried || view.carried});
+            const draw = row.renderer === "cells" ? renderCellsAlgorithm : renderArrayAlgorithm;
+            // Quicksort's one row: every entry named after its part, the pivot in yellow.
+            const parts = row.groups && {
+                markers: row.groups.map((label, at) => ({index: at, label, role: "part"})),
+                reading: row.groups.flatMap((label, at) => (label === row.pivot ? [at] : [])),
+            };
+            draw({...row, ...parts, scale, columns, carried: row.carried || view.carried});
         } finally {
             elements.algorithmView = canvas;
             state.drawingKey = key;
@@ -2566,7 +2588,8 @@ function indexedViewMeta(view, count) {
     details.className = "algorithm-meta-details";
     // The legend explains the Reading and Changed marks, so it only shows while this step has some.
     const legend = [];
-    if (view.reading?.length) legend.push(["active", "Reading"]);
+    if (view.pivot) legend.push(["active", `基準值 ${view.pivot}`, "Pivot"]);
+    else if (view.reading?.length) legend.push(["active", "Reading"]);
     if (view.written?.length) legend.push(["written", "Changed"]);
     if (view.added?.length) legend.push(["added", "New"]);
     if (view.done?.length) legend.push(["done", `已放進 ${view.done_into}`, "Merged"]);
@@ -2588,6 +2611,7 @@ function renderCellsAlgorithm(view) {
         markers.get(marker.index).push(marker);
     });
     const written = new Set(view.written || []);
+    const done = new Set(view.done || []);
 
     const meta = indexedViewMeta(view, values.length);
     elements.algorithmView.append(meta);
@@ -2612,6 +2636,7 @@ function renderCellsAlgorithm(view) {
         if (view.reading?.includes(index)) item.classList.add("reading");
         if (written.has(index)) item.classList.add("written");
         if (added.has(index)) item.classList.add("added");
+        if (done.has(index)) item.classList.add("done");
         const indexNode = document.createElement("span");
         indexNode.className = "cells-index";
         indexNode.textContent = String(index);

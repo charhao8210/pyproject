@@ -38,12 +38,12 @@ def test_a_long_program_runs_on_past_the_recorded_steps() -> None:
     assert result["steps"][-1]["event"] != "stopped"
 
 
-def test_a_program_past_both_limits_is_a_step_limit_without_a_hidden_terminal_step() -> None:
-    result = trace_code("while True:\n    pass\n", max_steps=500, max_recorded=50)
+def test_a_program_past_both_limits_runs_on_uncounted() -> None:
+    result = trace_code("def f(n):\n    for i in range(n):\n        pass\nf(3000)\nprint('end')\n", max_steps=500, max_recorded=50)
 
-    assert result["status"] == "step_limit"
+    assert (result["status"], result["stdout"]) == ("completed", "end\n")
     assert len(result["steps"]) == 50
-    assert result["total_steps"] == 499
+    assert (result["total_steps"], result["more_steps"]) == (499, True)
 
 
 @pytest.mark.parametrize(

@@ -55,7 +55,7 @@ def main() -> None:
     for step in result["steps"][written:]:
         write_checkpoint(step)
     checkpoint.close()
-    print(json.dumps({key: result[key] for key in ("status", "error", "total_steps") if key in result}, allow_nan=False))
+    print(json.dumps({key: result[key] for key in ("status", "error", "total_steps", "more_steps", "stdout") if key in result}, allow_nan=False))
 
 
 if __name__ == "__main__":

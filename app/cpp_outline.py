@@ -21,6 +21,8 @@ _DECLARATION = re.compile(
     r"(?:\s*[&*]+\s*|\s+)(?=[A-Za-z_]\w*\s*(?:[=,(\[{]|$))"
 )
 _DECLARATOR = re.compile(r"\s*[&*]*\s*([A-Za-z_]\w*)\s*(?:\[[^\[\]]*\]\s*)*(?:=(.*)|[({](.*)[)}])?\s*\Z", re.DOTALL)
+_INDEX_MOVE = re.compile(r"\[\s*(?:(\+\+|--)\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*(\+\+|--))\s*\]")
+_STEP = re.compile(r"\s*(?:(\+\+|--)([^=]+)|([^=]+?)(\+\+|--))\s*\Z")
 _CONSTANTS = {"true": "True", "false": "False", "nullptr": "None", "NULL": "None"}
 
 
@@ -84,7 +86,11 @@ def cpp_outline(source: str) -> ast.Module:
             if closing is None:
                 return len(text)
             end = closing + 1
-        for code in _simple(text[position:end]):
+        # `st[++top] = x` moves `top` before the statement, `x = st[top--]` after it.
+        moves = list(_INDEX_MOVE.finditer(text, position, end))
+        before = [f"{move[2]} {move[1][0]}= 1" for move in moves if move[1]]
+        after = [f"{move[3]} {move[4][0]}= 1" for move in moves if move[4]]
+        for code in (*before, *_simple(text[position:end]), *after):
             emit(depth, code)
         return end + (text[end : end + 1] == ";")
 
@@ -147,7 +153,10 @@ def _simple(statement: str) -> list[str]:
         return [f"{bound.group(1)} = {_expression(bound.group(2))}"]
     declared = _DECLARATION.match(statement)
     if not declared:
-        return [_expression(part) for part in _split_top_level(statement)]
+        return [
+            f"{_expression(step[2] or step[3])} {(step[1] or step[4])[0]}= 1" if (step := _STEP.match(part)) else _expression(part)
+            for part in _split_top_level(statement)
+        ]
     declarators = [_DECLARATOR.match(part) for part in _split_top_level(statement[declared.end() :])]
     return [f"{part.group(1)} = {_expression(part.group(2) or part.group(3))}" for part in declarators if part and (part.group(2) or part.group(3))]
 

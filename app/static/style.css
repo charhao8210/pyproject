@@ -1787,6 +1787,11 @@ h2 {
     font-weight: 700;
 }
 
+/* Merge sort of words: entries a half has already given to the merged list. */
+.cells-item.done .cells-value {
+    opacity: 0.35;
+}
+
 /* ---------- Stack and Queue (mockup approved 2026-11-11) ---------- */
 
 .stack-view,
@@ -2976,6 +2981,20 @@ a.button {
 
 .merge-row .array-visualizer {
     padding-top: 8px;
+}
+
+/* Words need no room for bars: three rows of cells fit without scrolling. */
+.merge-row:has(.cells-view) {
+    flex-basis: 118px;
+}
+
+.merge-row .cells-view {
+    padding: 0;
+}
+
+.merge-row .cells-value {
+    height: 36px;
+    line-height: 34px;
 }
 
 /* Entries a half has already given to the merged list. */

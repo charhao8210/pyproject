@@ -496,7 +496,7 @@ def _static(name: str) -> str:
 
 
 def test_the_two_kinds_of_tle_are_named_apart() -> None:
-    assert '"TLE · time limit"' in _static("app.js") and '"TLE · step limit"' in _static("app.js")
+    assert '"TLE · time limit"' in _static("app.js") and "TLE · step limit" not in _static("app.js")
 
 
 def test_a_running_sort_is_named_beside_the_view() -> None:
